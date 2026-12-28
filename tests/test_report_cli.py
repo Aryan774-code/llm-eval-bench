@@ -9,7 +9,7 @@ from evalbench.cli import main
 from evalbench.dataset import Example
 from evalbench.metrics import resolve_metrics
 from evalbench.models import EchoModel
-from evalbench.report import render_markdown, write_reports
+from evalbench.report import render_markdown, table_cell, write_reports
 from evalbench.runner import run_eval
 
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
@@ -157,3 +157,73 @@ def test_cli_lists_metrics(capsys: pytest.CaptureFixture[str]):
     assert capsys.readouterr().out.split() == [
         "exact_match", "token_f1", "rouge_l", "regex_match", "contains",
     ]
+
+
+# --- awkward input and output -----------------------------------------------
+
+
+def test_markdown_cells_keep_a_backslash_before_a_pipe_inside_the_cell():
+    # Two backslashes are a literal one, and the third escapes the pipe.
+    assert table_cell(r"a\|b") == r"a\\\|b"
+    assert table_cell(r"\d+") == r"\d+"
+
+
+def test_markdown_shows_confidence_intervals():
+    text = render_markdown(small_run())
+    assert "| Metric | Mean score | 95% CI |" in text
+    assert "| exact_match | 0.500 | [0.000, 1.000] |" in text
+    assert "1000 resamples, seed 0" in text
+
+
+def test_single_example_has_no_confidence_interval(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    main([
+        "run", "--dataset", str(DATASET), "--model", "echo", "--limit", "1",
+        "--out-dir", str(tmp_path),
+    ])
+    assert "exact_match  0.000  n/a" in capsys.readouterr().out
+    markdown = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "| exact_match | 0.000 | n/a |" in markdown
+    assert "needs at least two examples" in markdown
+
+
+def test_cli_seed_is_recorded(tmp_path: Path):
+    main([
+        "run", "--dataset", str(DATASET), "--model", f"rule:{RULES}", "--seed", "7",
+        "--out-dir", str(tmp_path),
+    ])
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["confidence_intervals"]["seed"] == 7
+    assert set(report["confidence_intervals"]["intervals"]["token_f1"]) == {"low", "high"}
+
+
+def test_cli_writes_reports_for_a_lone_surrogate(tmp_path: Path):
+    dataset = tmp_path / "data.jsonl"
+    dataset.write_text('{"input": "\\ud83d", "expected": "x"}\n', encoding="utf-8")
+    assert main(["run", "--dataset", str(dataset), "--model", "echo", "--out-dir", str(tmp_path)]) == 0
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["results"][0]["output"] == "\ud83d"
+
+
+def test_cli_rejects_unreadable_datasets(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    latin = tmp_path / "latin.jsonl"
+    latin.write_bytes(b'{"input": "caf\xe9", "expected": "x"}\n')
+    assert main(["run", "--dataset", str(latin), "--model", "echo"]) == 2
+    assert "not valid UTF-8" in capsys.readouterr().err
+    assert main(["run", "--dataset", str(tmp_path), "--model", "echo"]) == 2
+    assert "cannot read dataset" in capsys.readouterr().err
+
+
+def test_cli_checks_the_output_folder_before_calling_the_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the model must not run")
+
+    monkeypatch.setattr("evalbench.cli.run_eval", fail)
+    blocker = tmp_path / "file"
+    blocker.write_text("x", encoding="utf-8")
+    code = main(["run", "--dataset", str(DATASET), "--model", "echo", "--out-dir", str(blocker)])
+    assert code == 2
+    assert "cannot create --out-dir" in capsys.readouterr().err

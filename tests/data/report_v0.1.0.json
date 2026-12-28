@@ -1,0 +1,132 @@
+{
+  "model": "rule",
+  "dataset": "examples/qa_sample.jsonl",
+  "metrics": [
+    "exact_match",
+    "token_f1"
+  ],
+  "started_at": "2026-12-28T18:06:09+00:00",
+  "duration_seconds": 0.0027,
+  "concurrency": 4,
+  "examples": 8,
+  "errors": 0,
+  "aggregate": {
+    "exact_match": 0.375,
+    "token_f1": 0.6071
+  },
+  "results": [
+    {
+      "id": "capital-france",
+      "input": "What is the capital of France?",
+      "expected": [
+        "Paris"
+      ],
+      "output": "Paris",
+      "scores": {
+        "exact_match": 1.0,
+        "token_f1": 1.0
+      },
+      "latency_seconds": 0.0002,
+      "error": null
+    },
+    {
+      "id": "capital-japan",
+      "input": "What is the capital of Japan?",
+      "expected": [
+        "Tokyo"
+      ],
+      "output": "The capital of Japan is Tokyo.",
+      "scores": {
+        "exact_match": 0.0,
+        "token_f1": 0.33333333333333337
+      },
+      "latency_seconds": 0.0001,
+      "error": null
+    },
+    {
+      "id": "addition",
+      "input": "What is 12 + 30?",
+      "expected": [
+        "42"
+      ],
+      "output": "42",
+      "scores": {
+        "exact_match": 1.0,
+        "token_f1": 1.0
+      },
+      "latency_seconds": 0.0001,
+      "error": null
+    },
+    {
+      "id": "boiling-point",
+      "input": "At what temperature in Celsius does water boil at sea level?",
+      "expected": [
+        "100",
+        "100 degrees Celsius"
+      ],
+      "output": "Water boils at 100 degrees Celsius.",
+      "scores": {
+        "exact_match": 0.0,
+        "token_f1": 0.6666666666666666
+      },
+      "latency_seconds": 0.0001,
+      "error": null
+    },
+    {
+      "id": "author",
+      "input": "Who wrote Pride and Prejudice?",
+      "expected": [
+        "Jane Austen"
+      ],
+      "output": "Jane Austen",
+      "scores": {
+        "exact_match": 1.0,
+        "token_f1": 1.0
+      },
+      "latency_seconds": 0.0,
+      "error": null
+    },
+    {
+      "id": "red-planet",
+      "input": "Which planet is known as the Red Planet?",
+      "expected": [
+        "Mars"
+      ],
+      "output": "Venus",
+      "scores": {
+        "exact_match": 0.0,
+        "token_f1": 0.0
+      },
+      "latency_seconds": 0.0,
+      "error": null
+    },
+    {
+      "id": "antonym",
+      "input": "What is the opposite of hot?",
+      "expected": [
+        "cold"
+      ],
+      "output": "I don't know.",
+      "scores": {
+        "exact_match": 0.0,
+        "token_f1": 0.0
+      },
+      "latency_seconds": 0.0,
+      "error": null
+    },
+    {
+      "id": "primes",
+      "input": "List the first three prime numbers.",
+      "expected": [
+        "2, 3, 5"
+      ],
+      "output": "2, 3 and 5",
+      "scores": {
+        "exact_match": 0.0,
+        "token_f1": 0.8571428571428571
+      },
+      "latency_seconds": 0.0001,
+      "error": null
+    }
+  ]
+}

@@ -89,13 +89,15 @@ class RuleModel:
              "rules": [{"pattern": "capital of france", "response": "Paris"}]}
 
         Raises:
-            ModelError: if the file is missing, is not valid JSON or has the
-                wrong shape.
+            ModelError: if the file is missing or unreadable, is not valid JSON
+                or has the wrong shape.
         """
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError as exc:
             raise ModelError(f"rules file not found: {path}") from exc
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ModelError(f"cannot read rules file: {path} ({exc})") from exc
         except json.JSONDecodeError as exc:
             raise ModelError(f"rules file is not valid JSON: {path} ({exc.msg})") from exc
         try:

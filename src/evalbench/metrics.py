@@ -5,7 +5,10 @@ value in ``[0.0, 1.0]``. When an example lists several references,
 :func:`score` takes the best one.
 
 Text metrics compare *normalised* text: lowercased, punctuation removed, the
-English articles "a", "an" and "the" removed, and whitespace collapsed.
+English articles "a", "an" and "the" removed, and whitespace collapsed. Two
+exceptions keep wrong answers from comparing equal: the minus sign of a negative
+number is kept, and a reference made up only of articles or punctuation (the
+multiple-choice answer "A", the operator "%") is compared without removing them.
 """
 
 from __future__ import annotations
@@ -19,19 +22,32 @@ Metric = Callable[[str, str], float]
 
 _ARTICLES_RE = re.compile(r"\b(?:a|an|the)\b")
 _WHITESPACE_RE = re.compile(r"\s+")
+# A hyphen directly before a number, but not inside "2024-12" or "covid-19".
+_NEGATIVE_RE = re.compile(r"(?<![\w)\]])-(?=\.?\d)")
+# Not a punctuation character to Unicode, so it survives punctuation removal.
+_MINUS_SIGN = "\u2212"
 
 
 class MetricError(ValueError):
     """Raised for an unknown metric name or a reference a metric cannot use."""
 
 
+def _fold(text: str) -> str:
+    """Lowercase, compose accents (NFC) and mark the minus of negative numbers."""
+    return _NEGATIVE_RE.sub(_MINUS_SIGN, unicodedata.normalize("NFC", text.lower()))
+
+
+def _strip_punctuation(text: str) -> str:
+    return "".join(" " if unicodedata.category(char).startswith("P") else char for char in text)
+
+
 def normalize(text: str) -> str:
-    """Lowercase, strip punctuation and articles, and collapse whitespace."""
-    lowered = text.lower()
-    without_punctuation = "".join(
-        " " if unicodedata.category(char).startswith("P") else char for char in lowered
-    )
-    without_articles = _ARTICLES_RE.sub(" ", without_punctuation)
+    """Lowercase, strip punctuation and articles, and collapse whitespace.
+
+    Composed and decomposed accents compare equal. The minus sign of a negative
+    number is kept, as U+2212.
+    """
+    without_articles = _ARTICLES_RE.sub(" ", _strip_punctuation(_fold(text)))
     return _WHITESPACE_RE.sub(" ", without_articles).strip()
 
 
@@ -39,9 +55,35 @@ def _tokens(text: str) -> list[str]:
     return normalize(text).split()
 
 
+def _tokens_with_articles(text: str) -> list[str]:
+    return _strip_punctuation(_fold(text)).split()
+
+
+def _tokens_with_punctuation(text: str) -> list[str]:
+    """Split into words, with every punctuation character as its own token."""
+    return "".join(
+        f" {char} " if unicodedata.category(char).startswith("P") else char for char in _fold(text)
+    ).split()
+
+
+def _token_pair(prediction: str, reference: str) -> tuple[list[str], list[str]]:
+    """Tokenise both texts the same way, without erasing the whole reference.
+
+    Full normalisation is used unless it leaves nothing of the reference. Then
+    articles, and if need be punctuation, are kept on both sides. Otherwise the
+    reference "A" would equal an empty prediction.
+    """
+    for tokenize in (_tokens, _tokens_with_articles, _tokens_with_punctuation):
+        expected = tokenize(reference)
+        if expected:
+            return tokenize(prediction), expected
+    return _tokens_with_punctuation(prediction), []
+
+
 def exact_match(prediction: str, reference: str) -> float:
     """1.0 if the normalised prediction equals the normalised reference."""
-    return 1.0 if normalize(prediction) == normalize(reference) else 0.0
+    predicted, expected = _token_pair(prediction, reference)
+    return 1.0 if predicted == expected else 0.0
 
 
 def contains(prediction: str, reference: str) -> float:
@@ -50,8 +92,7 @@ def contains(prediction: str, reference: str) -> float:
     Matching is on whole tokens, so the reference "cat" is not found in
     "concatenate". An empty reference never matches.
     """
-    needle = _tokens(reference)
-    haystack = _tokens(prediction)
+    haystack, needle = _token_pair(prediction, reference)
     if not needle:
         return 0.0
     width = len(needle)
@@ -93,8 +134,7 @@ def token_f1(prediction: str, reference: str) -> float:
     Tokens are counted as a multiset, so a word repeated in the prediction only
     earns credit as many times as it appears in the reference.
     """
-    predicted = _tokens(prediction)
-    expected = _tokens(reference)
+    predicted, expected = _token_pair(prediction, reference)
     overlap = sum((Counter(predicted) & Counter(expected)).values())
     return _f_measure(overlap, len(predicted), len(expected))
 
@@ -125,8 +165,7 @@ def rouge_l(prediction: str, reference: str) -> float:
     Unlike :func:`token_f1`, word order matters. Precision and recall are
     weighted equally (beta = 1).
     """
-    predicted = _tokens(prediction)
-    expected = _tokens(reference)
+    predicted, expected = _token_pair(prediction, reference)
     return _f_measure(lcs_length(predicted, expected), len(predicted), len(expected))
 
 

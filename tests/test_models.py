@@ -203,3 +203,17 @@ def test_build_model_anthropic_requires_a_key(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     with pytest.raises(ModelError, match="ANTHROPIC_API_KEY is not set"):
         build_model("anthropic:some-model")
+
+
+def test_rule_model_accepts_a_byte_order_mark(tmp_path: Path):
+    path = tmp_path / "rules.json"
+    path.write_text('{"default": "ok", "rules": []}', encoding="utf-8-sig")
+    assert RuleModel.from_file(path).generate("x") == "ok"
+
+
+def test_rule_model_reports_unreadable_files(tmp_path: Path):
+    path = tmp_path / "rules.json"
+    path.write_bytes(b'{"rules": [], "default": "\xe9"}')
+    for unreadable in (path, tmp_path):
+        with pytest.raises(ModelError, match="cannot read rules file"):
+            RuleModel.from_file(unreadable)

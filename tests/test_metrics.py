@@ -170,3 +170,43 @@ def test_resolve_metrics_rejects_unknown_and_empty():
 def test_score_takes_the_best_reference():
     assert score(exact_match, "100", ["one hundred", "100"]) == 1.0
     assert score(token_f1, "100 degrees", ["100", "100 degrees celsius"]) == pytest.approx(0.8)
+
+
+# --- references that normalisation would erase, signs and accents ------------
+
+
+@pytest.mark.parametrize("metric", [exact_match, token_f1, rouge_l, contains])
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [("", "A"), ("The", "A"), ("B", "A"), ("", "?"), ("*", "%"), ("-5", "5"), ("5", "-5")],
+)
+def test_wrong_answers_do_not_match_a_short_reference(metric, prediction: str, reference: str):
+    assert metric(prediction, reference) == 0.0
+
+
+@pytest.mark.parametrize("metric", [exact_match, token_f1, rouge_l, contains])
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [("a.", "A"), ("%", "%"), ("-5", "-5"), ("\u22125", "-5"), ("cafe\u0301", "caf\u00e9")],
+)
+def test_right_answers_match_a_short_reference(metric, prediction: str, reference: str):
+    assert metric(prediction, reference) == 1.0
+
+
+def test_contains_finds_an_article_or_symbol_reference():
+    assert contains("The answer is A.", "A") == 1.0
+    assert contains("Use the % operator.", "%") == 1.0
+
+
+def test_normalize_does_not_strip_an_accented_letter_as_an_article():
+    assert normalize("a\u0300 la carte") == normalize("\u00e0 la carte") == "\u00e0 la carte"
+
+
+def test_hyphens_that_are_not_a_sign_are_still_removed():
+    assert normalize("COVID-19, 2024-12-25 (3)-5") == "covid 19 2024 12 25 3 5"
+
+
+def test_an_empty_reference_only_matches_an_empty_prediction():
+    for metric in (exact_match, token_f1, rouge_l):
+        assert metric(" ", "") == 1.0
+        assert metric("the", "") == metric("!!!", "") == 0.0

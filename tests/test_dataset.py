@@ -93,3 +93,22 @@ def test_shipped_sample_dataset_is_valid():
     examples = load_jsonl(SAMPLE)
     assert len(examples) == 8
     assert examples[3].expected == ("100", "100 degrees Celsius")
+
+
+def test_byte_order_mark_is_ignored(tmp_path: Path):
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"input": "q", "expected": "x"}\n', encoding="utf-8-sig")
+    assert load_jsonl(path) == [Example(id="1", input="q", expected=("x",))]
+
+
+def test_null_id_defaults_to_line_number(tmp_path: Path):
+    record = {"id": None, "input": "q", "expected": "x"}
+    path = write_lines(tmp_path / "data.jsonl", record, record)
+    assert [example.id for example in load_jsonl(path)] == ["1", "2"]
+
+
+def test_text_that_is_not_utf8_is_rejected(tmp_path: Path):
+    path = tmp_path / "data.jsonl"
+    path.write_bytes('{"input": "caf\u00e9", "expected": "x"}\n'.encode("latin-1"))
+    with pytest.raises(DatasetError, match="data.jsonl: not valid UTF-8"):
+        load_jsonl(path)

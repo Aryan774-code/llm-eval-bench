@@ -5,7 +5,8 @@ Each non-empty line is one JSON object::
     {"id": "q1", "input": "What is 2 + 2?", "expected": "4"}
 
 ``input`` and ``expected`` are required. ``expected`` is a string or a list of
-acceptable strings. ``id`` is optional and defaults to the 1-based line number.
+acceptable strings. ``id`` is optional and defaults to the 1-based line number;
+a null ``id`` counts as missing.
 Any other keys are kept in ``metadata``.
 """
 
@@ -51,8 +52,9 @@ def parse_example(record: Any, line_number: int, where: str) -> Example:
     metadata = {
         key: value for key, value in record.items() if key not in {"id", "input", "expected"}
     }
+    example_id = record.get("id")
     return Example(
-        id=str(record.get("id", line_number)),
+        id=str(line_number if example_id is None else example_id),
         input=record["input"],
         expected=_parse_expected(record["expected"], where),
         metadata=metadata,
@@ -62,16 +64,24 @@ def parse_example(record: Any, line_number: int, where: str) -> Example:
 def load_jsonl(path: Path, limit: int | None = None) -> list[Example]:
     """Read a JSONL dataset, optionally keeping only the first ``limit`` examples.
 
-    Blank lines are ignored.
+    Blank lines and a leading UTF-8 byte order mark are ignored.
 
     Raises:
         FileNotFoundError: if ``path`` does not exist.
-        DatasetError: on invalid JSON, a malformed record, duplicate ids or an
-            empty dataset. Messages include the file name and line number.
+        DatasetError: on text that is not UTF-8, invalid JSON, a malformed
+            record, duplicate ids or an empty dataset. Messages include the
+            file name and, where one line is at fault, its number.
     """
+    try:
+        return _read_examples(path, limit)
+    except UnicodeDecodeError as exc:
+        raise DatasetError(f"{path.name}: not valid UTF-8 ({exc.reason})") from exc
+
+
+def _read_examples(path: Path, limit: int | None) -> list[Example]:
     examples: list[Example] = []
     seen: set[str] = set()
-    with path.open(encoding="utf-8") as handle:
+    with path.open(encoding="utf-8-sig") as handle:
         for line_number, line in enumerate(handle, start=1):
             if not line.strip():
                 continue

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from evalbench.bootstrap import DEFAULT_SEED, BootstrapResult, bootstrap_means
 from evalbench.dataset import Example
 from evalbench.metrics import Metric, score
 from evalbench.models import Model
@@ -56,6 +57,7 @@ class RunResult:
     duration_seconds: float
     concurrency: int
     aggregate: dict[str, float] = field(default_factory=dict)
+    bootstrap: BootstrapResult | None = None
 
     @property
     def total(self) -> int:
@@ -79,6 +81,7 @@ class RunResult:
             "examples": self.total,
             "errors": self.errors,
             "aggregate": {name: round(value, 4) for name, value in self.aggregate.items()},
+            "confidence_intervals": self.bootstrap.to_dict() if self.bootstrap else None,
             "results": [result.to_dict() for result in self.results],
         }
 
@@ -130,6 +133,16 @@ def aggregate_scores(
     }
 
 
+def bootstrap_scores(
+    results: Sequence[ExampleResult], metric_names: Sequence[str], seed: int = DEFAULT_SEED
+) -> BootstrapResult:
+    """Confidence intervals for :func:`aggregate_scores`, counting errors as 0.0 too."""
+    return bootstrap_means(
+        {name: [result.scores.get(name, 0.0) for result in results] for name in metric_names},
+        seed=seed,
+    )
+
+
 def run_eval(
     examples: Sequence[Example],
     model: Model,
@@ -138,12 +151,14 @@ def run_eval(
     concurrency: int = 4,
     dataset_name: str = "",
     on_result: ProgressCallback | None = None,
+    seed: int = DEFAULT_SEED,
 ) -> RunResult:
     """Evaluate ``model`` on ``examples`` using a pool of ``concurrency`` threads.
 
     Results are returned in dataset order regardless of completion order.
     ``on_result`` is called once per example, in dataset order, from the
-    calling thread.
+    calling thread. ``seed`` drives the bootstrap confidence intervals only; it
+    is not passed to the model.
 
     Raises:
         ValueError: if ``concurrency`` is not positive.
@@ -158,6 +173,7 @@ def run_eval(
             results.append(result)
             if on_result is not None:
                 on_result(result)
+    duration_seconds = time.perf_counter() - started
     metric_names = tuple(metrics)
     return RunResult(
         model=model.name,
@@ -165,7 +181,8 @@ def run_eval(
         metrics=metric_names,
         results=tuple(results),
         started_at=started_at,
-        duration_seconds=time.perf_counter() - started,
+        duration_seconds=duration_seconds,
         concurrency=concurrency,
         aggregate=aggregate_scores(results, metric_names),
+        bootstrap=bootstrap_scores(results, metric_names, seed),
     )
