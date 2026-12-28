@@ -31,9 +31,13 @@ makes their blind spots obvious (see [Limitations](#limitations)).
                   bootstrap.py ->    + confidence interval per mean
                                         |
                                         v
+                  partial.py  ---->  results.jsonl, one line per finished example
+                                        |
+                                        v
                                     report.py --> report.json, report.md
                                                       |
                   another report.json ----------->  compare.py --> what changed
+                  rescore.py: report.json + metrics --> a new report, no model calls
 ```
 
 | Module | Responsibility |
@@ -41,7 +45,9 @@ makes their blind spots obvious (see [Limitations](#limitations)).
 | `dataset.py` | Loads and validates JSONL. Errors name the file and line. |
 | `metrics.py` | `exact_match`, `token_f1`, `rouge_l`, `regex_match`, `contains`, and the registry. |
 | `models.py` | The `Model` protocol and its three implementations. |
-| `runner.py` | Runs examples concurrently, keeps dataset order, records errors per example. |
+| `runner.py` | Runs examples concurrently, keeps dataset order, records errors per example, groups means. |
+| `partial.py` | Saves each result as it finishes (`results.jsonl`) and reads it back for `--resume`. |
+| `rescore.py` | Scores the outputs of an existing `report.json` again. |
 | `bootstrap.py` | Seeded bootstrap confidence intervals for the mean scores. |
 | `report.py` | Renders the run as JSON and Markdown. |
 | `compare.py` | Compares two `report.json` files example by example. |
@@ -54,24 +60,43 @@ One JSON object per line. `expected` is a string or a list of acceptable
 strings; with a list, each metric takes the best score over the references.
 `id` is optional and defaults to the line number. Set it if you plan to compare
 runs: line numbers shift when a line is inserted. The file must be UTF-8; blank
-lines and a leading byte order mark are ignored.
+lines and a leading byte order mark are ignored. Any other field, such as
+`topic` below, is kept as metadata: it is copied into `report.json` and can be
+used with `--group-by`.
 
 ```json
-{"id": "capital-france", "input": "What is the capital of France?", "expected": "Paris"}
-{"id": "boiling-point", "input": "At what temperature in Celsius does water boil at sea level?", "expected": ["100", "100 degrees Celsius"]}
+{"id": "capital-france", "input": "What is the capital of France?", "expected": "Paris", "topic": "geography"}
+{"id": "boiling-point", "input": "At what temperature in Celsius does water boil at sea level?", "expected": ["100", "100 degrees Celsius"], "topic": "science"}
 ```
 
 ### Metrics
 
 All metrics return a value between 0 and 1. The text metrics compare
-normalised text: lowercased, punctuation removed, the articles "a", "an" and
-"the" removed, whitespace collapsed. Composed and decomposed accents compare
-equal. Two exceptions stop wrong answers from comparing equal:
+normalised text:
 
-- The minus sign of a negative number is kept, so "-5" does not match "5".
+- Unicode compatibility forms are unified (NFKC) and case is folded, so
+  fullwidth "４２" equals "42", "STRASSE" equals "straße", and composed and
+  decomposed accents compare equal.
+- Invisible characters are removed: zero-width space, joiner and non-joiner,
+  direction marks, word joiner, byte order mark and soft hyphen.
+- The commas of a grouped number are removed, so "1,000" equals "1000". Only
+  groups of exactly three digits count; "1,2" stays two numbers.
+- Punctuation is removed and whitespace collapsed.
+- The articles "a", "an" and "the" are removed where they are used as articles,
+  that is, in front of another word: "The Paris" equals "Paris".
+
+Three rules stop wrong answers from comparing equal:
+
+- The minus sign of a negative number is kept, so "-5" does not match "5". A
+  hyphen, an en dash, an em dash and the Unicode minus sign all count, so "–5"
+  equals "-5".
+- A letter that only looks like an article is kept. That covers an "a" at the
+  end ("Vitamin A", "Plan A"), inside an abbreviation ("U.S.A." is not "U.S."),
+  before a single letter ("A B" is not "B"), and a capital "A" in the middle of
+  a sentence ("Plan A is best").
 - A reference that consists only of articles or punctuation, such as the
-  multiple-choice answer "A" or the operator "%", is compared with them kept.
-  Otherwise nothing of it would be left and an empty output would match.
+  operator "%", is compared with them kept. Otherwise nothing of it would be
+  left and an empty output would match.
 
 | Name | Meaning |
 | --- | --- |
@@ -80,6 +105,26 @@ equal. Two exceptions stop wrong answers from comparing equal:
 | `regex_match` | 1 if `expected`, read as a regular expression, matches the raw output (case-insensitive). |
 | `token_f1` | Harmonic mean of token precision and recall. Order is ignored; repeated tokens are counted as a multiset. |
 | `rouge_l` | F1 over the longest common subsequence of tokens, so order matters. Precision and recall are weighted equally. |
+
+#### `regex_match` and slow patterns
+
+Python's regex engine backtracks. A pattern such as `(a+)+$` takes time that
+doubles with every extra character of an output that does not match: on 27
+characters it took more than five seconds. Two checks guard a run against that:
+
+- A pattern may be at most 1000 characters long.
+- A repeat (`*`, `+`, `{n,}`, or `{n,m}` with m above 10) must not wrap another
+  such repeat unless something required separates the rounds. `(a+)+`,
+  `(\w+\s?)*` and `(a+|b)+` are refused. `(\d+,)*\d+` is fine, because the comma
+  is required.
+
+With `--metrics regex_match`, every pattern in the dataset is compiled and
+checked before the first model call. A pattern that is invalid or refused stops
+the run with exit code 2 and the file and line of the example.
+
+The guard catches the common exponential shapes. It is not a proof: overlapping
+alternatives such as `(a|aa)+$` and patterns like `(x+x+)+y` get through. There
+is no time limit on a match, so only run datasets whose patterns you trust.
 
 ### Models
 
@@ -96,7 +141,10 @@ class Model(Protocol):
 | `anthropic` / `anthropic:<model id>` | `AnthropicModel` | One Messages API request per example. |
 
 Any object with a `name` and a `generate` method can be passed to
-`run_eval` from Python.
+`run_eval` from Python. A model may also offer `generate_detailed(prompt)`
+returning an `evalbench.models.Generation` (text, stop reason, truncated flag,
+token counts). The runner uses it when it is there, and that is how truncation
+and token usage reach the report.
 
 ## Install
 
@@ -160,9 +208,12 @@ The per-example table from the generated `reports/report.md`:
 The table shows why one metric is rarely enough. "The capital of Japan is
 Tokyo." is a correct answer that scores 0 on exact match and 1 on `contains`.
 
-`report.json` holds the same data in full: run details, aggregate scores with
-their confidence intervals, and for every example the input, references, output,
-scores, latency and error.
+`report.json` holds the same data in full: the evalbench version that wrote it,
+run details, token usage if the model reports it, aggregate scores with their
+confidence intervals, and for every example the input, references, output,
+scores, latency, error, metadata and whether the output was truncated.
+
+`evalbench` and `python -m evalbench` are the same command.
 
 An example that errored, in the model or in a metric, counts as 0 for every
 metric. It stays in the denominator, so failures lower the mean instead of
@@ -178,6 +229,93 @@ The draws are seeded (`--seed`, default 0), so the same scores always give the
 same interval. With a single example there is nothing to resample and the
 interval is shown as `n/a` (`null` in `report.json`).
 
+### Scores per group
+
+`--group-by KEY` adds the mean of every metric for each value of a dataset
+field. The sample dataset has a `topic` field:
+
+```console
+$ evalbench run --dataset examples/qa_sample.jsonl --model rule:examples/rules.json --group-by topic
+...
+topic       examples  errors  exact_match  token_f1
+----------  --------  ------  -----------  --------
+geography          2       0        0.500     0.667
+maths              2       0        0.500     0.929
+science            2       0        0.000     0.333
+literature         1       0        1.000     1.000
+language           1       0        0.000     0.000
+```
+
+The same table is in `report.md`, and `report.json` has it under `groups`.
+Examples without the field are grouped as `(missing)`. A value that is not a
+string is shown in its JSON form (`3`, `true`). Groups get no confidence
+interval; with one or two examples each, as here, a group mean says very little.
+
+### Progress, partial results and resuming
+
+While a run is going, every finished example is appended to `results.jsonl` in
+`--out-dir` and flushed to disk, in the order the examples finish. If the run is
+interrupted with Ctrl-C, or the process is killed, that file keeps what was done:
+
+```console
+$ evalbench run --dataset big.jsonl --model anthropic --out-dir reports/big
+[1/500] q1: ok (1.9 s)
+[2/500] q2: ok (2.3 s)
+^C
+interrupted: 2 of 500 results are saved in reports/big/results.jsonl; run the same command with --resume to continue
+$ evalbench run --dataset big.jsonl --model anthropic --out-dir reports/big --resume
+resuming: 2 of 500 examples already done
+[3/500] q3: ok (2.1 s)
+...
+```
+
+That transcript is an illustration; the behaviour is covered by the tests with
+a stub model. What `--resume` does:
+
+- An example is skipped if its id is in `results.jsonl` with the same input and
+  without an error. Its saved output is scored again with the current metrics
+  and references, so `--metrics` may differ from the interrupted run.
+- Examples that errored are sent to the model again.
+- The model, `--system` and `--max-tokens` must be the same as in the
+  interrupted run. Otherwise the command stops with exit code 2 and leaves the
+  file alone.
+- Without `--resume`, a run starts from nothing and replaces `results.jsonl`.
+- After Ctrl-C, requests that are already in flight are allowed to finish
+  (at most `--concurrency` of them) and are saved. The exit code is 130.
+
+The progress lines go to stderr. They are on by default when stderr is a
+terminal; `--progress` and `--no-progress` force them on or off.
+
+### Scoring a report again
+
+`evalbench rescore report.json` scores the outputs stored in a report again
+without calling any model. Use it to add a metric to a run that was expensive,
+or to bring an old report up to the current scoring rules before comparing it:
+
+```console
+$ evalbench rescore reports/report.json --metrics exact_match,contains
+Model:    rule
+Dataset:  examples/qa_sample.jsonl
+Examples: 8 (0 errors)
+
+metric       mean   95% CI
+-----------  -----  --------------
+exact_match  0.375  [0.125, 0.750]
+contains     0.625  [0.250, 1.000]
+
+Wrote reports/rescored/report.json
+Wrote reports/rescored/report.md
+```
+
+- `--metrics` defaults to the metrics of the report.
+- The new report goes to `--out-dir`, by default a `rescored` folder beside the
+  original. The original is never overwritten.
+- `--group-by`, `--fail-under` and `--seed` work as in `run`, with the same exit
+  codes. `--group-by` needs a report written by 0.2.0 or later, because earlier
+  reports did not store the dataset's extra fields.
+- Examples whose model call failed have no output and stay errors.
+- The new report records the version that wrote the original in `rescored_from`.
+
 ### Comparing two runs
 
 `evalbench compare OLD NEW` takes two `report.json` files. Here two answers in
@@ -189,12 +327,13 @@ the same in both runs, but two examples changed.
 $ evalbench compare reports/old/report.json reports/new/report.json
 # Report comparison
 
-|          | Old                      | New                      |
-| -------- | ------------------------ | ------------------------ |
-| Model    | rule                     | rule                     |
-| Dataset  | examples/qa_sample.jsonl | examples/qa_sample.jsonl |
-| Examples | 8                        | 8                        |
-| Errors   | 0                        | 0                        |
+|           | Old                      | New                      |
+| --------- | ------------------------ | ------------------------ |
+| evalbench | 0.2.0                    | 0.2.0                    |
+| Model     | rule                     | rule                     |
+| Dataset   | examples/qa_sample.jsonl | examples/qa_sample.jsonl |
+| Examples  | 8                        | 8                        |
+| Errors    | 0                        | 0                        |
 
 ## Aggregate scores
 
@@ -251,6 +390,12 @@ Reports written by version 0.1.0, before confidence intervals were added, can be
 compared too. The exit code is `0` whether or not anything changed, and `2` if a
 file is not a usable report.
 
+Every report records the evalbench version that wrote it. When the two versions
+differ, or one report is from before 0.2.0 and has none, `compare` prints a
+note: the scoring rules changed in 0.2.0 (see [CHANGELOG.md](CHANGELOG.md)), so
+a difference can come from the metric and not the model. Run `evalbench rescore`
+on the older report first to score both the same way.
+
 ### Failing a CI job on low scores
 
 `--fail-under METRIC=VALUE` can be repeated. If a mean is below its threshold,
@@ -280,12 +425,22 @@ errored, the exit code is still `1`, so a run with errors never exits with `0`.
 | `--metrics LIST` | `exact_match,token_f1` | Comma-separated metric names. |
 | `--concurrency N` | `4` | Worker threads. |
 | `--limit N` | all | Only evaluate the first N examples. |
-| `--out-dir DIR` | `reports` | Where `report.json` and `report.md` are written. |
+| `--out-dir DIR` | `reports` | Where `report.json`, `report.md` and `results.jsonl` are written. |
 | `--system TEXT` | none | System prompt, used by the anthropic model only. |
+| `--max-tokens N` | `4096` | Longest reply to ask for, used by the anthropic model only. |
+| `--resume` | off | Reuse the outputs saved in `results.jsonl` and only run what is missing. |
+| `--progress` / `--no-progress` | on a terminal | One line per finished example on stderr. |
+| `--group-by KEY` | none | Also report means per value of this dataset field. |
 | `--fail-under METRIC=VALUE` | none | Exit with code 3 if the mean of the metric is below the value. Repeatable. |
 | `--seed N` | `0` | Seed for the confidence intervals. It is not passed to the model. |
 
 `evalbench metrics` lists the metric names.
+
+The output folder is checked before the model is called. If it cannot be
+created or written to, or a folder named `report.json`, `report.md` or
+`results.jsonl` is in the way, the command exits with code 2 straight away.
+The report files are written to a temporary name and then moved into place, so
+a failed write leaves an earlier report intact.
 
 Exit codes:
 
@@ -295,6 +450,7 @@ Exit codes:
 | `1` | At least one example errored; any thresholds were still met. |
 | `2` | Bad arguments, an unreadable or invalid input file, or an unusable `--out-dir`. |
 | `3` | A `--fail-under` threshold was missed, whether or not examples errored. |
+| `130` | The run was interrupted. The finished results are in `results.jsonl`. |
 
 ### Evaluating Claude
 
@@ -311,7 +467,12 @@ evalbench run --dataset examples/qa_sample.jsonl --model anthropic --limit 2 \
   `claude-sonnet-5-6`. `--model anthropic:<model id>` overrides both.
 - Every example is one billed API request. Start with `--limit` to check the
   setup on a couple of examples. Total requests and token usage are printed to
-  stderr at the end of the run.
+  stderr at the end of the run and stored in `report.json`, per example and in
+  total.
+- A reply that stops at `--max-tokens` is cut off mid-answer. It is still
+  scored, but the example is marked `"truncated": true` in `report.json`, the
+  report counts such examples, and a warning is printed. Treat their scores as
+  scores of partial answers, and raise `--max-tokens` if there are many.
 
 The test suite exercises this adapter only against a stub client object, so I
 have not included sample output or scores for it here.
@@ -342,10 +503,20 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The suite has 219 tests and runs offline in about a second. Metric values are
-checked against hand-computed results, the runner is checked for ordering,
-real parallelism and error capture, and the CLI is run against the shipped
-sample dataset. `compare` is also tested on a report written by version 0.1.0.
+The suite runs offline in a few seconds. Metric values are checked against
+hand-computed results, the runner is checked for ordering, real parallelism and
+error capture, and the CLI is run against the shipped sample dataset. Resuming
+is tested by interrupting a run with a stub model. `compare` and `rescore` are
+also tested on a report written by version 0.1.0.
+
+The same checks that run in CI:
+
+```bash
+ruff check .
+mypy src
+pytest --cov
+python -m build && twine check dist/*
+```
 
 ## Limitations
 
@@ -357,17 +528,29 @@ sample dataset. `compare` is also tested on a report written by version 0.1.0.
 - Punctuation is replaced by a space before comparison, so "3.14" becomes the
   two tokens "3" and "14". It gets half credit against "3.15" on token F1,
   `contains` finds "3" in it, and ".5" equals "5" on exact match.
-- A hyphen directly before a digit counts as a minus sign unless a letter, digit
-  or closing bracket precedes it. "pages 3 -5" is therefore read as minus five.
+- A hyphen or dash directly before a digit counts as a minus sign unless a
+  letter, digit or closing bracket precedes it. "pages 3 -5" is therefore read
+  as minus five.
+- Article removal is a rule of thumb. "A" at the start of an answer is taken as
+  an article when a word follows, so "A is correct" loses its "A" and compares
+  equal to "is correct". A lowercase "a" used as a label in the middle of a
+  sentence is removed too.
+- The digit-group rule only knows the comma. "1.000" (German style) and "1 000"
+  are not read as one thousand.
 - ROUGE-L is the sentence-level F1 variant with equal weights. It does not do
   stemming or the summary-level union LCS, so its values will not match other
   ROUGE implementations exactly.
 - `regex_match` treats `expected` as a pattern for every example in the run. A
   dataset that mixes plain references and patterns needs separate runs.
+- The guard against slow patterns is a heuristic and there is no time limit on
+  a match. See [`regex_match` and slow patterns](#regex_match-and-slow-patterns).
 - Concurrency uses threads. That suits models that wait on the network; it
   does not speed up CPU-bound models.
-- There is no retry, rate limiting, caching or resume. An interrupted run
-  starts again from the first example.
+- There is no retry, rate limiting or caching. `--resume` continues an
+  interrupted run from `results.jsonl`, but it does not notice a dataset whose
+  references changed in a way that should change the prompt: only the id and the
+  input are compared.
+- A truncated reply is flagged, not excluded. Its score still counts in the mean.
 - Each example is a single prompt string. Multi-turn conversations and tool
   use are not supported.
 - The confidence intervals cover the choice of examples only, not the variation
@@ -376,7 +559,8 @@ sample dataset. `compare` is also tested on a report written by version 0.1.0.
 - `compare` does not test whether a delta is statistically significant.
 - `compare` trusts the scores in the reports. If the two were written by
   versions that normalise text differently (see [CHANGELOG.md](CHANGELOG.md)), a
-  change can come from the metric rather than the model.
+  change can come from the metric rather than the model. It warns about that,
+  but it does not rescore anything itself.
 
 ## Roadmap
 
