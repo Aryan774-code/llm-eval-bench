@@ -1,0 +1,172 @@
+import pytest
+
+from evalbench.metrics import (
+    METRICS,
+    MetricError,
+    contains,
+    exact_match,
+    lcs_length,
+    normalize,
+    regex_match,
+    resolve_metrics,
+    rouge_l,
+    score,
+    token_f1,
+)
+
+
+def test_normalize_lowercases_and_strips_punctuation_and_articles():
+    assert normalize("  The Quick,  brown fox! ") == "quick brown fox"
+    assert normalize("An apple a day") == "apple day"
+
+
+def test_normalize_keeps_words_that_only_contain_an_article():
+    assert normalize("theme another") == "theme another"
+
+
+# --- exact_match ------------------------------------------------------------
+
+
+def test_exact_match_ignores_case_punctuation_and_articles():
+    assert exact_match("The Eiffel Tower.", "eiffel tower") == 1.0
+
+
+def test_exact_match_fails_on_extra_words():
+    assert exact_match("It is Paris", "Paris") == 0.0
+
+
+def test_exact_match_of_two_empty_strings():
+    assert exact_match("", "") == 1.0
+
+
+# --- contains ---------------------------------------------------------------
+
+
+def test_contains_finds_reference_inside_a_longer_answer():
+    assert contains("The capital of Japan is Tokyo.", "Tokyo") == 1.0
+    assert contains("Water boils at 100 degrees Celsius.", "100 degrees celsius") == 1.0
+
+
+def test_contains_matches_whole_tokens_only():
+    assert contains("concatenate", "cat") == 0.0
+
+
+def test_contains_requires_adjacent_tokens_in_order():
+    assert contains("new shiny york", "new york") == 0.0
+
+
+def test_contains_with_empty_reference_or_prediction():
+    assert contains("anything", "") == 0.0
+    assert contains("", "something") == 0.0
+
+
+# --- regex_match ------------------------------------------------------------
+
+
+def test_regex_match_searches_case_insensitively():
+    assert regex_match("The answer is 42.", r"\b42\b") == 1.0
+    assert regex_match("PARIS", "paris") == 1.0
+    assert regex_match("The answer is 420.", r"\b42\b") == 0.0
+
+
+def test_regex_match_supports_anchors_for_full_match():
+    assert regex_match("yes", r"^(yes|no)$") == 1.0
+    assert regex_match("yes, probably", r"^(yes|no)$") == 0.0
+
+
+def test_regex_match_rejects_invalid_patterns():
+    with pytest.raises(MetricError, match="invalid regular expression"):
+        regex_match("text", "(unclosed")
+
+
+# --- token_f1 ---------------------------------------------------------------
+
+
+def test_token_f1_identical_and_disjoint():
+    assert token_f1("jane austen", "Jane Austen") == 1.0
+    assert token_f1("venus", "mars") == 0.0
+
+
+def test_token_f1_partial_overlap():
+    # prediction tokens: capital of japan is tokyo (5), reference: tokyo (1), overlap 1
+    # precision 1/5, recall 1/1 -> F1 = 2 * 0.2 * 1 / 1.2
+    assert token_f1("The capital of Japan is Tokyo.", "Tokyo") == pytest.approx(1 / 3)
+
+
+def test_token_f1_ignores_order():
+    assert token_f1("two one three", "three two one") == 1.0
+
+
+def test_token_f1_counts_repeats_as_a_multiset():
+    # prediction: x x x (3), reference: x y (2), overlap 1 -> P 1/3, R 1/2 -> F1 0.4
+    assert token_f1("x x x", "x y") == pytest.approx(0.4)
+
+
+def test_token_f1_empty_cases():
+    assert token_f1("", "") == 1.0
+    assert token_f1("", "something") == 0.0
+    assert token_f1("something", "") == 0.0
+
+
+# --- rouge_l ----------------------------------------------------------------
+
+
+def test_lcs_length_basic_cases():
+    assert lcs_length(list("ABCBDAB"), list("BDCABA")) == 4
+    assert lcs_length([], ["a"]) == 0
+    assert lcs_length(["a", "b"], ["a", "b"]) == 2
+    assert lcs_length(["a", "b", "c"], ["c", "b", "a"]) == 1
+
+
+def test_lcs_length_is_symmetric():
+    first, second = "one two three four".split(), "two four five".split()
+    assert lcs_length(first, second) == lcs_length(second, first) == 2
+
+
+def test_rouge_l_identical_and_disjoint():
+    assert rouge_l("police killed gunman", "Police killed the gunman.") == 1.0
+    assert rouge_l("alpha beta", "gamma delta") == 0.0
+
+
+def test_rouge_l_hand_computed_value():
+    # prediction: police kill gunman (3), reference: police killed gunman (3)
+    # LCS = police, gunman = 2 -> P 2/3, R 2/3 -> F1 2/3
+    assert rouge_l("police kill the gunman", "the police killed the gunman") == pytest.approx(2 / 3)
+
+
+def test_rouge_l_is_order_sensitive_where_token_f1_is_not():
+    prediction, reference = "three two one", "one two three"
+    assert token_f1(prediction, reference) == 1.0
+    assert rouge_l(prediction, reference) == pytest.approx(1 / 3)
+
+
+def test_rouge_l_empty_cases():
+    assert rouge_l("", "") == 1.0
+    assert rouge_l("", "something") == 0.0
+
+
+# --- registry and multi-reference scoring -----------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(METRICS))
+def test_every_metric_stays_within_zero_and_one(name: str):
+    for prediction, reference in [("a b c", "a b"), ("", "a"), ("same", "same"), ("x", "y")]:
+        assert 0.0 <= METRICS[name](prediction, reference) <= 1.0
+
+
+def test_resolve_metrics_preserves_order_and_drops_repeats():
+    resolved = resolve_metrics(["rouge_l", "exact_match", "rouge_l"])
+    assert list(resolved) == ["rouge_l", "exact_match"]
+    assert resolved["exact_match"] is exact_match
+
+
+def test_resolve_metrics_rejects_unknown_and_empty():
+    with pytest.raises(MetricError, match="unknown metric 'bleu'"):
+        resolve_metrics(["bleu"])
+    with pytest.raises(MetricError, match="at least one metric"):
+        resolve_metrics([])
+
+
+def test_score_takes_the_best_reference():
+    assert score(exact_match, "100", ["one hundred", "100"]) == 1.0
+    assert score(token_f1, "100 degrees", ["100", "100 degrees celsius"]) == pytest.approx(0.8)
