@@ -1,0 +1,12 @@
+{
+  "default": "I don't know.",
+  "rules": [
+    {"pattern": "capital of France", "response": "Paris"},
+    {"pattern": "capital of Japan", "response": "The capital of Japan is Tokyo."},
+    {"pattern": "12 \\+ 30", "response": "42"},
+    {"pattern": "water boil", "response": "Water boils at 100 degrees Celsius."},
+    {"pattern": "Pride and Prejudice", "response": "Jane Austen"},
+    {"pattern": "Red Planet", "response": "Venus"},
+    {"pattern": "first three prime", "response": "2, 3 and 5"}
+  ]
+}

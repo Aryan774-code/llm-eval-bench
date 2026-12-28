@@ -1,0 +1,8 @@
+{"id": "capital-france", "input": "What is the capital of France?", "expected": "Paris"}
+{"id": "capital-japan", "input": "What is the capital of Japan?", "expected": "Tokyo"}
+{"id": "addition", "input": "What is 12 + 30?", "expected": "42"}
+{"id": "boiling-point", "input": "At what temperature in Celsius does water boil at sea level?", "expected": ["100", "100 degrees Celsius"]}
+{"id": "author", "input": "Who wrote Pride and Prejudice?", "expected": "Jane Austen"}
+{"id": "red-planet", "input": "Which planet is known as the Red Planet?", "expected": "Mars"}
+{"id": "antonym", "input": "What is the opposite of hot?", "expected": "cold"}
+{"id": "primes", "input": "List the first three prime numbers.", "expected": "2, 3, 5"}
