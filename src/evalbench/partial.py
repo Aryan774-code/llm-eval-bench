@@ -16,7 +16,7 @@ from types import TracebackType
 from typing import IO, Any, Self
 
 from evalbench import __version__
-from evalbench.runner import ExampleResult
+from evalbench.runner import ExampleResult, generation_failed
 
 RESULTS_FILE = "results.jsonl"
 _HEADER_KEY = "evalbench_results"
@@ -40,9 +40,10 @@ def run_settings(model: str, system: str | None, max_tokens: int | None) -> dict
 def load_partial(path: Path, settings: dict[str, Any]) -> dict[str, ExampleResult]:
     """Read the finished examples of an earlier run, keyed by id.
 
-    Examples that errored are left out, so a resumed run tries them again. A
-    last line that was cut off mid-write is ignored. A missing file is an
-    empty result, not an error.
+    Examples whose model call failed are left out, so a resumed run tries them
+    again. An example whose scoring failed is kept: its output is there and
+    only needs to be scored again. A last line that was cut off mid-write is
+    ignored. A missing file is an empty result, not an error.
 
     Raises:
         PartialResultsError: if the file is not a results file, was written
@@ -84,10 +85,10 @@ def load_partial(path: Path, settings: dict[str, Any]) -> dict[str, ExampleResul
             result = ExampleResult.from_dict(record)
         except ValueError as exc:
             raise PartialResultsError(f"{path}:{number}: {exc}") from exc
-        if result.error is None:
-            results[result.id] = result
-        else:
+        if generation_failed(result):
             results.pop(result.id, None)
+        else:
+            results[result.id] = result
     return results
 
 
@@ -95,8 +96,8 @@ class PartialWriter:
     """Appends results to ``results.jsonl``, one flushed line per example.
 
     Opening the writer replaces the file with the header and the results in
-    ``keep`` (those carried over by ``--resume``), so the file never mixes two
-    runs. Use it as a context manager.
+    ``keep`` (those carried over by ``--resume``), so the file never mixes
+    outputs made with different settings. Use it as a context manager.
     """
 
     def __init__(

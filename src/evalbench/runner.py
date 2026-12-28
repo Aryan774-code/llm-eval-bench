@@ -314,6 +314,20 @@ def evaluate_example(
     )
 
 
+def generation_failed(result: ExampleResult) -> bool:
+    """True if the model gave no output for this example, so there is nothing to score.
+
+    A result with an error and an output failed in *scoring*: a metric raised,
+    for example ``regex_match`` at its time limit. So did one whose error is a
+    ``MetricError``, even if the output is empty.
+    """
+    return (
+        result.error is not None
+        and not result.output
+        and not result.error.startswith("MetricError")
+    )
+
+
 def rescore_result(
     result: ExampleResult, metrics: Mapping[str, Metric], example: Example | None = None
 ) -> ExampleResult:
@@ -325,12 +339,7 @@ def rescore_result(
     """
     expected = result.expected if example is None else example.expected
     metadata = result.metadata if example is None else dict(example.metadata)
-    generation_failed = (
-        result.error is not None
-        and not result.output
-        and not result.error.startswith("MetricError")
-    )
-    if generation_failed:
+    if generation_failed(result):
         scores: dict[str, float] = {}
         error = result.error
     else:
@@ -467,7 +476,8 @@ def run_eval(
 
     ``completed`` maps example ids to results from an earlier run. Those
     examples are not sent to the model again: their stored output is scored
-    with ``metrics`` and neither callback is called for them.
+    with ``metrics`` and neither callback is called for them. That includes a
+    result whose scoring failed; one whose generation failed must be left out.
 
     ``seed`` drives the bootstrap confidence intervals only; it is not passed
     to the model. ``group_by`` names a metadata key for per-group means.

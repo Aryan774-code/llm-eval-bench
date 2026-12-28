@@ -401,7 +401,10 @@ def test_resume_retries_errors_and_ignores_a_cut_off_last_line(
     # The reused output is scored against today's references, not the stored ones.
     assert data["results"][0]["expected"] == ["in0"]
     assert data["results"][0]["scores"] == {"exact_match": 1.0, "token_f1": 1.0}
-    assert [row["id"] for row in read_lines(out / "results.jsonl")[1:]] == ["q0", "q1", "q2", "q3"]
+    # "gone" is not in this dataset; its saved result is kept for a run that has it.
+    assert [row["id"] for row in read_lines(out / "results.jsonl")[1:]] == [
+        "q0", "gone", "q1", "q2", "q3",
+    ]
 
 
 def test_resume_refuses_results_from_another_model(

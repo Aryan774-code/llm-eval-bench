@@ -18,7 +18,14 @@ from evalbench.compare import (
 )
 from evalbench.dataset import DatasetError, load_jsonl
 from evalbench.gate import ThresholdError, missed_thresholds, parse_thresholds
-from evalbench.metrics import METRICS, Metric, MetricError, resolve_metrics
+from evalbench.metrics import (
+    DEFAULT_REGEX_TIMEOUT,
+    METRICS,
+    Metric,
+    MetricError,
+    resolve_metrics,
+    set_regex_timeout,
+)
 from evalbench.models import DEFAULT_MAX_TOKENS, ModelError, build_model
 from evalbench.partial import (
     RESULTS_FILE,
@@ -63,6 +70,17 @@ def _add_scoring_options(command: argparse.ArgumentParser) -> None:
         type=int,
         default=DEFAULT_SEED,
         help=f"seed for the bootstrap confidence intervals (default: {DEFAULT_SEED})",
+    )
+    command.add_argument(
+        "--regex-timeout",
+        type=float,
+        default=DEFAULT_REGEX_TIMEOUT,
+        metavar="SECONDS",
+        help=(
+            "stop a regex_match search after this many seconds and record the example as an "
+            f"error (default: {DEFAULT_REGEX_TIMEOUT:g}); 0 switches the limit off and matches "
+            "in-process, which is faster"
+        ),
     )
 
 
@@ -262,7 +280,21 @@ def _finish(run: RunResult, out_dir: Path, thresholds: Mapping[str, float]) -> i
     return EXIT_EXAMPLE_ERRORS if run.errors else EXIT_OK
 
 
+def _set_regex_timeout(seconds: float) -> bool:
+    """Apply ``--regex-timeout``. Prints an error and returns False if it is unusable."""
+    try:
+        set_regex_timeout(seconds)
+    except ValueError:
+        print(
+            "error: --regex-timeout must be 0 or a positive number of seconds", file=sys.stderr
+        )
+        return False
+    return True
+
+
 def _run(args: argparse.Namespace) -> int:
+    if not _set_regex_timeout(args.regex_timeout):
+        return EXIT_BAD_INPUT
     if args.concurrency <= 0:
         print("error: --concurrency must be a positive integer", file=sys.stderr)
         return EXIT_BAD_INPUT
@@ -301,6 +333,12 @@ def _run(args: argparse.Namespace) -> int:
     completed = {
         id_: result for id_, result in earlier.items() if inputs.get(id_) == result.input
     }
+    # Saved results that this run does not look at (--limit, a shortened dataset)
+    # stay in the file: they were paid for and a later --resume can use them. Only
+    # the result of an example whose input changed is dropped; it is run again.
+    kept = tuple(
+        result for id_, result in earlier.items() if id_ in completed or id_ not in inputs
+    )
     show_progress = sys.stderr.isatty() if args.progress is None else args.progress
     finished = len(completed)
     if args.resume and show_progress:
@@ -309,7 +347,7 @@ def _run(args: argparse.Namespace) -> int:
         )
 
     try:
-        with PartialWriter(results_path, settings, tuple(completed.values())) as writer:
+        with PartialWriter(results_path, settings, kept) as writer:
 
             def on_complete(result: ExampleResult) -> None:
                 nonlocal finished
@@ -351,6 +389,8 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _rescore(args: argparse.Namespace) -> int:
+    if not _set_regex_timeout(args.regex_timeout):
+        return EXIT_BAD_INPUT
     out_dir = args.out_dir if args.out_dir is not None else args.report.parent / "rescored"
     try:
         names = (

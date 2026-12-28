@@ -23,12 +23,15 @@ looks like an article is kept: the "A" in "Vitamin A", "Plan A", "U.S.A." and
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from functools import lru_cache
 from typing import Any
+
+from evalbench import regex_worker
 
 Metric = Callable[[str, str], float]
 
@@ -160,6 +163,33 @@ def contains(prediction: str, reference: str) -> float:
 
 # Limits of the regular expression guard. See :func:`compile_pattern`.
 MAX_PATTERN_LENGTH = 1000
+#: Seconds one ``regex_match`` search may take before it is stopped.
+DEFAULT_REGEX_TIMEOUT = 2.0
+_REGEX_FLAGS = re.IGNORECASE | re.DOTALL
+_regex_timeout: float | None = DEFAULT_REGEX_TIMEOUT
+
+
+def set_regex_timeout(seconds: float | None) -> None:
+    """Set the time limit of one ``regex_match`` search, for the whole process.
+
+    ``None`` or ``0`` switches the limit off: the search then runs in this
+    process, faster, and a runaway pattern can hang the run.
+
+    Raises:
+        ValueError: if ``seconds`` is negative or not a finite number.
+    """
+    global _regex_timeout
+    if seconds is None or seconds == 0:
+        _regex_timeout = None
+        return
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"the regex timeout must be 0 or a positive number of seconds, not {seconds}")
+    _regex_timeout = float(seconds)
+
+
+def get_regex_timeout() -> float | None:
+    """The time limit of one ``regex_match`` search in seconds, or ``None`` if there is none."""
+    return _regex_timeout
 _OPEN_ENDED_REPEAT = 10
 _REPEATS = {"MAX_REPEAT", "MIN_REPEAT"}
 
@@ -246,9 +276,10 @@ def compile_pattern(reference: str) -> re.Pattern[str]:
       wrap another such repeat unless something required separates the
       rounds. ``(a+)+`` and ``(\w+\s?)*`` are refused; ``(\d+,)*\d+`` is fine.
 
-    This catches the common exponential shapes. It is not a proof: overlapping
-    alternatives such as ``(a|aa)+`` and patterns like ``(.*a){20}`` still get
-    through, so only run datasets whose patterns you trust.
+    This catches the common exponential shapes before a run starts. It is not
+    a proof: overlapping alternatives such as ``(a|aa)+`` and patterns like
+    ``(.*a){20}`` get through. Those are stopped by the time limit in
+    :func:`regex_match`.
 
     Raises:
         MetricError: if ``reference`` is not a valid regular expression or is
@@ -259,7 +290,7 @@ def compile_pattern(reference: str) -> re.Pattern[str]:
             f"regular expression is {len(reference)} characters long "
             f"(the limit is {MAX_PATTERN_LENGTH})"
         )
-    flags = re.IGNORECASE | re.DOTALL
+    flags = _REGEX_FLAGS
     try:
         pattern = re.compile(reference, flags)
         parsed = _parse_pattern(reference, flags)
@@ -279,11 +310,33 @@ def regex_match(prediction: str, reference: str) -> float:
     The search is case-insensitive and runs on the raw prediction, not the
     normalised one. Use ``^`` and ``$`` in the pattern to require a full match.
 
+    The search runs in a helper process (see :mod:`evalbench.regex_worker`) and
+    is stopped after the time limit set with :func:`set_regex_timeout`,
+    :data:`DEFAULT_REGEX_TIMEOUT` seconds unless changed. With the limit
+    switched off it runs in this process.
+
     Raises:
-        MetricError: if ``reference`` is not a valid regular expression, or is
-            one that :func:`compile_pattern` refuses as unsafe.
+        MetricError: if ``reference`` is not a valid regular expression, is one
+            that :func:`compile_pattern` refuses as unsafe, or the search ran
+            out of time.
     """
-    return 1.0 if compile_pattern(reference).search(prediction) else 0.0
+    pattern = compile_pattern(reference)
+    timeout = _regex_timeout
+    if timeout is None:
+        return 1.0 if pattern.search(prediction) else 0.0
+    try:
+        found = regex_worker.search(reference, int(_REGEX_FLAGS), prediction, timeout)
+    except regex_worker.RegexTimeoutError:
+        raise MetricError(
+            f"regex_match gave up after {timeout:g} s: the pattern {reference!r} backtracks "
+            "too much on this output (see 'regex_match and slow patterns' in the README)"
+        ) from None
+    except regex_worker.RegexWorkerError as exc:
+        raise MetricError(
+            f"regex_match could not run with a time limit ({exc}); "
+            "--regex-timeout 0 runs it without one"
+        ) from exc
+    return 1.0 if found else 0.0
 
 
 def _f_measure(overlap: int, prediction_length: int, reference_length: int) -> float:
