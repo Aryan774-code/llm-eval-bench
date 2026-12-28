@@ -4,11 +4,21 @@ Every metric is a function ``(prediction, reference) -> float`` returning a
 value in ``[0.0, 1.0]``. When an example lists several references,
 :func:`score` takes the best one.
 
-Text metrics compare *normalised* text: lowercased, punctuation removed, the
-English articles "a", "an" and "the" removed, and whitespace collapsed. Two
-exceptions keep wrong answers from comparing equal: the minus sign of a negative
-number is kept, and a reference made up only of articles or punctuation (the
-multiple-choice answer "A", the operator "%") is compared without removing them.
+Text metrics compare *normalised* text:
+
+* compatibility forms are unified (NFKC), so fullwidth "４２" equals "42";
+* case is folded with ``str.casefold``, so "STRASSE" equals "straße";
+* zero-width and other invisible format characters are removed;
+* the commas of a grouped number are removed, so "1,000" equals "1000";
+* punctuation is removed and whitespace collapsed;
+* the English articles "a", "an" and "the" are removed, but only where they are
+  used as articles: in front of another word.
+
+Three rules keep wrong answers from comparing equal. The minus sign of a
+negative number is kept, whichever dash it was typed with. A letter that only
+looks like an article is kept: the "A" in "Vitamin A", "Plan A", "U.S.A." and
+"A B". And a reference made up only of articles or punctuation (the operator
+"%") is compared without removing them.
 """
 
 from __future__ import annotations
@@ -16,25 +26,72 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from functools import lru_cache
+from typing import Any
 
 Metric = Callable[[str, str], float]
 
-_ARTICLES_RE = re.compile(r"\b(?:a|an|the)\b")
+# An article is only removed when another word follows it, so the answer label
+# in "Vitamin A" stays. The word after it must not be a single letter ("A B"),
+# and the article must stand alone, not inside "U.S.A.".
+_ARTICLES_RE = re.compile(
+    r"""(?<![^\s"'(\[\u2018\u201c])      # at the start or after a space or an opening quote
+        (?P<article>a|an|the)
+        \s+
+        (?=["'(\[\u2018\u201c]?           # an opening quote may come first
+           (?![^\W\d_](?!\w))             # not a single letter
+           \w)""",
+    re.IGNORECASE | re.VERBOSE,
+)
+# A capital "A" in the middle of a sentence is a label ("Plan A is best").
+_SENTENCE_START_RE = re.compile(r"""(?:^|[.!?:;]["')\]\u2019\u201d]?\s+)["'(\[\u2018\u201c]?$""")
 _WHITESPACE_RE = re.compile(r"\s+")
-# A hyphen directly before a number, but not inside "2024-12" or "covid-19".
-_NEGATIVE_RE = re.compile(r"(?<![\w)\]])-(?=\.?\d)")
+# Hyphen-like characters that people and models type for a minus sign: the
+# hyphen, the Unicode hyphens and dashes (U+2010 to U+2015) and the minus sign.
+_DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+# A dash directly before a number, but not inside "2024-12" or "covid-19".
+_NEGATIVE_RE = re.compile(rf"(?<![\w)\]])[{_DASHES}](?=\.?\d)")
 # Not a punctuation character to Unicode, so it survives punctuation removal.
 _MINUS_SIGN = "\u2212"
+# Invisible characters that models and copy-paste add: zero-width space,
+# non-joiner and joiner, direction marks, word joiner, byte order mark and the
+# soft hyphen.
+_INVISIBLE_RE = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
+# "1,000" and "12,345,678": groups of exactly three digits, not "1,2" or "0.123,456".
+_GROUPED_NUMBER_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?![\d,])")
 
 
 class MetricError(ValueError):
     """Raised for an unknown metric name or a reference a metric cannot use."""
 
 
-def _fold(text: str) -> str:
-    """Lowercase, compose accents (NFC) and mark the minus of negative numbers."""
-    return _NEGATIVE_RE.sub(_MINUS_SIGN, unicodedata.normalize("NFC", text.lower()))
+def _strip_articles(text: str) -> str:
+    """Remove "a", "an" and "the" where they are used as articles."""
+
+    def replace(match: re.Match[str]) -> str:
+        if match["article"] == "A" and not _SENTENCE_START_RE.search(text, 0, match.start()):
+            return match[0]
+        return " "
+
+    return _ARTICLES_RE.sub(replace, text)
+
+
+def _fold(text: str, *, articles: bool = False) -> str:
+    """Unify Unicode forms and case, and mark the minus of negative numbers.
+
+    With ``articles`` true, the English articles are removed as well. That is
+    done here, before case folding, because a capital "A" inside a sentence is
+    kept as a label.
+    """
+    text = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text))
+    if articles:
+        text = _strip_articles(text)
+    # Case folding can undo the normal form ("ẞ" to "ss" is fine, but some
+    # folds produce decomposed letters), so normalise once more afterwards.
+    text = unicodedata.normalize("NFKC", text.casefold())
+    text = _GROUPED_NUMBER_RE.sub(lambda match: match[0].replace(",", ""), text)
+    return _NEGATIVE_RE.sub(_MINUS_SIGN, text)
 
 
 def _strip_punctuation(text: str) -> str:
@@ -42,13 +99,12 @@ def _strip_punctuation(text: str) -> str:
 
 
 def normalize(text: str) -> str:
-    """Lowercase, strip punctuation and articles, and collapse whitespace.
+    """Fold case and Unicode forms, strip punctuation and articles, collapse whitespace.
 
     Composed and decomposed accents compare equal. The minus sign of a negative
     number is kept, as U+2212.
     """
-    without_articles = _ARTICLES_RE.sub(" ", _strip_punctuation(_fold(text)))
-    return _WHITESPACE_RE.sub(" ", without_articles).strip()
+    return _WHITESPACE_RE.sub(" ", _strip_punctuation(_fold(text, articles=True))).strip()
 
 
 def _tokens(text: str) -> list[str]:
@@ -102,6 +158,121 @@ def contains(prediction: str, reference: str) -> float:
     return 0.0
 
 
+# Limits of the regular expression guard. See :func:`compile_pattern`.
+MAX_PATTERN_LENGTH = 1000
+_OPEN_ENDED_REPEAT = 10
+_REPEATS = {"MAX_REPEAT", "MIN_REPEAT"}
+
+
+def _parse_pattern(pattern: str, flags: int) -> Any:
+    """Parse ``pattern`` with the standard library's own regex parser."""
+    try:
+        from re import _parser as parser  # type: ignore[attr-defined]
+    except ImportError:  # pragma: no cover - Python before 3.11
+        import sre_parse as parser  # type: ignore[no-redef]
+    return parser.parse(pattern, flags)
+
+
+def _children(value: Any) -> Iterator[Any]:
+    """Every sub-pattern (a sequence of ``(op, argument)`` items) inside ``value``."""
+    if hasattr(value, "data") and hasattr(value, "getwidth"):
+        yield value
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            yield from _children(item)
+
+
+def _is_open_ended(item: Any) -> bool:
+    operator, argument = item
+    return str(operator) in _REPEATS and argument[1] > _OPEN_ENDED_REPEAT
+
+
+def _can_be_empty(item: Any, parsed: Any) -> bool:
+    return bool(type(parsed)(parsed.state, [item]).getwidth()[0] == 0)
+
+
+def _holds_open_repeat(item: Any) -> bool:
+    """True if ``item`` is an open-ended repeat, possibly wrapped in groups or branches."""
+    if _is_open_ended(item):
+        return True
+    operator, argument = item
+    if str(operator) in {"SUBPATTERN", "BRANCH"}:
+        return any(
+            _holds_open_repeat(inner) for child in _children(argument) for inner in child.data
+        )
+    return False
+
+
+def _ambiguous_body(body: Any, parsed: Any) -> bool:
+    r"""True if the body of a repeat can match the same text in many ways.
+
+    That is the case when the body holds another open-ended repeat and
+    everything beside it can match nothing: ``(a+)+``, ``(a*b?)*``,
+    ``(a+|b)+``. A required separator, as in ``(\d+,)*``, makes it safe.
+    """
+    items = list(body.data)
+    while len(items) == 1 and str(items[0][0]) == "SUBPATTERN":
+        items = list(items[0][1][3].data)
+    if len(items) == 1 and str(items[0][0]) == "BRANCH":
+        return any(_ambiguous_body(branch, parsed) for branch in items[0][1][1])
+    for index, item in enumerate(items):
+        if _holds_open_repeat(item) and all(
+            _can_be_empty(other, parsed) for place, other in enumerate(items) if place != index
+        ):
+            return True
+    return False
+
+
+def _has_nested_repeat(subpattern: Any, parsed: Any) -> bool:
+    for item in subpattern.data:
+        argument = item[1]
+        if _is_open_ended(item) and _ambiguous_body(argument[2], parsed):
+            return True
+        if any(_has_nested_repeat(child, parsed) for child in _children(argument)):
+            return True
+    return False
+
+
+@lru_cache(maxsize=1024)
+def compile_pattern(reference: str) -> re.Pattern[str]:
+    r"""Compile a ``regex_match`` reference, refusing patterns that can hang a run.
+
+    Python's regex engine backtracks, so a pattern such as ``(a+)+$`` takes
+    time that doubles with every extra character of a non-matching output.
+    Two checks guard against that:
+
+    * the pattern is at most :data:`MAX_PATTERN_LENGTH` characters long;
+    * a repeat (``*``, ``+``, ``{n,}`` or ``{n,m}`` with m over 10) must not
+      wrap another such repeat unless something required separates the
+      rounds. ``(a+)+`` and ``(\w+\s?)*`` are refused; ``(\d+,)*\d+`` is fine.
+
+    This catches the common exponential shapes. It is not a proof: overlapping
+    alternatives such as ``(a|aa)+`` and patterns like ``(.*a){20}`` still get
+    through, so only run datasets whose patterns you trust.
+
+    Raises:
+        MetricError: if ``reference`` is not a valid regular expression or is
+            refused by the guard.
+    """
+    if len(reference) > MAX_PATTERN_LENGTH:
+        raise MetricError(
+            f"regular expression is {len(reference)} characters long "
+            f"(the limit is {MAX_PATTERN_LENGTH})"
+        )
+    flags = re.IGNORECASE | re.DOTALL
+    try:
+        pattern = re.compile(reference, flags)
+        parsed = _parse_pattern(reference, flags)
+    except (re.error, RecursionError, OverflowError) as exc:
+        raise MetricError(f"invalid regular expression {reference!r}: {exc}") from exc
+    if _has_nested_repeat(parsed, parsed):
+        raise MetricError(
+            f"unsafe regular expression {reference!r}: a repeat inside a repeat "
+            "can take exponential time (see 'regex_match' in the README)"
+        )
+    return pattern
+
+
 def regex_match(prediction: str, reference: str) -> float:
     """1.0 if ``reference``, read as a regular expression, matches in the prediction.
 
@@ -109,13 +280,10 @@ def regex_match(prediction: str, reference: str) -> float:
     normalised one. Use ``^`` and ``$`` in the pattern to require a full match.
 
     Raises:
-        MetricError: if ``reference`` is not a valid regular expression.
+        MetricError: if ``reference`` is not a valid regular expression, or is
+            one that :func:`compile_pattern` refuses as unsafe.
     """
-    try:
-        pattern = re.compile(reference, re.IGNORECASE | re.DOTALL)
-    except re.error as exc:
-        raise MetricError(f"invalid regular expression {reference!r}: {exc}") from exc
-    return 1.0 if pattern.search(prediction) else 0.0
+    return 1.0 if compile_pattern(reference).search(prediction) else 0.0
 
 
 def _f_measure(overlap: int, prediction_length: int, reference_length: int) -> float:
@@ -193,6 +361,19 @@ def resolve_metrics(names: Sequence[str]) -> dict[str, Metric]:
     if not resolved:
         raise MetricError("at least one metric is required")
     return resolved
+
+
+def validate_reference(metric_name: str, reference: str) -> None:
+    """Check that ``reference`` is usable by the metric, without scoring anything.
+
+    Only ``regex_match`` has references that can be wrong: the pattern must
+    compile and pass the guard in :func:`compile_pattern`.
+
+    Raises:
+        MetricError: if the metric cannot use the reference.
+    """
+    if metric_name == "regex_match":
+        compile_pattern(reference)
 
 
 def score(metric: Metric, prediction: str, references: Sequence[str]) -> float:

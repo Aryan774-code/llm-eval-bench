@@ -119,7 +119,7 @@ def test_lcs_length_basic_cases():
 
 
 def test_lcs_length_is_symmetric():
-    first, second = "one two three four".split(), "two four five".split()
+    first, second = ["one", "two", "three", "four"], ["two", "four", "five"]
     assert lcs_length(first, second) == lcs_length(second, first) == 2
 
 
