@@ -89,7 +89,7 @@ Any object with a `name` and a `generate` method can be passed to
 Requires Python 3.11 or newer.
 
 ```bash
-git clone <this repository>
+git clone https://github.com/Aryan774-code/llm-eval-bench.git
 cd llm-eval-bench
 python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
