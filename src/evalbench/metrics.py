@@ -10,7 +10,9 @@ Text metrics compare *normalised* text:
 * case is folded with ``str.casefold``, so "STRASSE" equals "straße";
 * zero-width and other invisible format characters are removed;
 * the commas of a grouped number are removed, so "1,000" equals "1000";
-* punctuation is removed and whitespace collapsed;
+* a fraction typed as one character equals the typed-out one: "½" and "1/2";
+* punctuation is removed and whitespace collapsed, except the decimal point of
+  a number: "3.14" stays one token, and ".5" is read as "0.5";
 * the English articles "a", "an" and "the" are removed, but only where they are
   used as articles: in front of another word.
 
@@ -63,6 +65,17 @@ _MINUS_SIGN = "\u2212"
 _INVISIBLE_RE = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
 # "1,000" and "12,345,678": groups of exactly three digits, not "1,2" or "0.123,456".
 _GROUPED_NUMBER_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?![\d,])")
+# The point of a decimal number: digits on both sides and no second point, so
+# "3.14" but not the date "12.05.2024" and not the full stop in "It was 3.".
+_DECIMAL_POINT_RE = re.compile(r"(?<![\d.])\d+(\.)\d+(?!\d|\.\d)")
+# ".5": a point that starts a number. It is given its zero, or it would be
+# removed as punctuation and ".5" would equal "5".
+_LEADING_POINT_RE = re.compile(r"(?<![\w.])\.(?=\d+(?!\d|\.\d))")
+# "½" and its relatives. NFKC spells them with a fraction slash (U+2044), which
+# is read as the ordinary slash. A digit directly in front ("1½") is set apart
+# first, or NFKC would glue it to the numerator.
+_FRACTION_RE = re.compile("(?<=\\d)(?=[\u00bc-\u00be\u2150-\u215e\u2189])")
+_FRACTION_SLASH = "\u2044"
 
 
 class MetricError(ValueError):
@@ -87,18 +100,25 @@ def _fold(text: str, *, articles: bool = False) -> str:
     done here, before case folding, because a capital "A" inside a sentence is
     kept as a label.
     """
-    text = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", text))
+    text = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", _FRACTION_RE.sub(" ", text)))
+    text = text.replace(_FRACTION_SLASH, "/")
     if articles:
         text = _strip_articles(text)
     # Case folding can undo the normal form ("ẞ" to "ss" is fine, but some
     # folds produce decomposed letters), so normalise once more afterwards.
     text = unicodedata.normalize("NFKC", text.casefold())
     text = _GROUPED_NUMBER_RE.sub(lambda match: match[0].replace(",", ""), text)
-    return _NEGATIVE_RE.sub(_MINUS_SIGN, text)
+    text = _NEGATIVE_RE.sub(_MINUS_SIGN, text)
+    return _LEADING_POINT_RE.sub("0.", text)
 
 
 def _strip_punctuation(text: str) -> str:
-    return "".join(" " if unicodedata.category(char).startswith("P") else char for char in text)
+    """Replace punctuation by spaces, keeping the decimal point of a number."""
+    decimal_points = {match.start(1) for match in _DECIMAL_POINT_RE.finditer(text)}
+    return "".join(
+        " " if unicodedata.category(char).startswith("P") and place not in decimal_points else char
+        for place, char in enumerate(text)
+    )
 
 
 def normalize(text: str) -> str:
