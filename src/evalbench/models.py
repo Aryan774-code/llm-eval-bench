@@ -41,6 +41,27 @@ class Model(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class Generation:
+    """One model reply with what the provider said about it.
+
+    ``truncated`` is true when the reply was cut off before the model finished,
+    for example at the ``max_tokens`` limit. Token counts are ``None`` when the
+    provider did not report them.
+    """
+
+    text: str
+    stop_reason: str | None = None
+    truncated: bool = False
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+#: Stop reasons that mean the reply is incomplete.
+TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
+DEFAULT_MAX_TOKENS = 4096
+
+
 class EchoModel:
     """Returns the prompt unchanged."""
 
@@ -100,6 +121,8 @@ class RuleModel:
             raise ModelError(f"cannot read rules file: {path} ({exc})") from exc
         except json.JSONDecodeError as exc:
             raise ModelError(f"rules file is not valid JSON: {path} ({exc.msg})") from exc
+        except RecursionError as exc:
+            raise ModelError(f"rules file is not valid JSON: {path} (nested too deeply)") from exc
         try:
             rules = [(str(item["pattern"]), str(item["response"])) for item in data["rules"]]
             default = str(data.get("default", ""))
@@ -128,6 +151,8 @@ class AnthropicModel:
     SDK explicitly; a missing key is an error rather than a silent fallback.
 
     Token usage reported by the API is summed across calls in :attr:`usage`.
+    A reply that stops at ``max_tokens`` is still returned, marked as truncated
+    by :meth:`generate_detailed`.
     """
 
     def __init__(
@@ -135,8 +160,10 @@ class AnthropicModel:
         model: str | None = None,
         client: Any | None = None,
         system: str | None = None,
-        max_tokens: int = 4096,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> None:
+        if max_tokens <= 0:
+            raise ModelError("max_tokens must be a positive integer")
         self.model = model or os.environ.get(MODEL_ENV_VAR) or DEFAULT_MODEL
         self.name = f"anthropic:{self.model}"
         self.system = system
@@ -161,6 +188,10 @@ class AnthropicModel:
 
     def generate(self, prompt: str) -> str:
         """Send ``prompt`` as a single user message and return the text reply."""
+        return self.generate_detailed(prompt).text
+
+    def generate_detailed(self, prompt: str) -> Generation:
+        """Like :meth:`generate`, with the stop reason and token counts of the reply."""
         request: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
@@ -174,20 +205,36 @@ class AnthropicModel:
             raise ModelError(f"Anthropic request failed: {type(exc).__name__}: {exc}") from exc
 
         usage = getattr(response, "usage", None)
+        input_tokens = _token_count(usage, "input_tokens")
+        output_tokens = _token_count(usage, "output_tokens")
         with self._usage_lock:
             self.usage["requests"] += 1
-            if usage is not None:
-                self.usage["input_tokens"] += int(getattr(usage, "input_tokens", 0) or 0)
-                self.usage["output_tokens"] += int(getattr(usage, "output_tokens", 0) or 0)
+            self.usage["input_tokens"] += input_tokens or 0
+            self.usage["output_tokens"] += output_tokens or 0
 
-        if getattr(response, "stop_reason", None) == "refusal":
+        stop_reason = getattr(response, "stop_reason", None)
+        if stop_reason == "refusal":
             raise ModelError("the model declined to answer this request")
-        return "".join(
+        text = "".join(
             block.text for block in response.content if getattr(block, "type", None) == "text"
         ).strip()
+        return Generation(
+            text=text,
+            stop_reason=stop_reason if isinstance(stop_reason, str) else None,
+            truncated=stop_reason in TRUNCATED_STOP_REASONS,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
 
 
-def build_model(spec: str, system: str | None = None) -> Model:
+def _token_count(usage: Any, name: str) -> int | None:
+    value = getattr(usage, name, None)
+    return int(value) if isinstance(value, (int, float)) else None
+
+
+def build_model(
+    spec: str, system: str | None = None, max_tokens: int | None = None
+) -> Model:
     """Create a model from a command line spec.
 
     Supported specs:
@@ -195,6 +242,8 @@ def build_model(spec: str, system: str | None = None) -> Model:
     * ``echo``
     * ``rule:<path to rules.json>``
     * ``anthropic`` or ``anthropic:<model id>``
+
+    ``system`` and ``max_tokens`` are used by the anthropic model only.
 
     Raises:
         ModelError: if the spec is not recognised or the model cannot be built.
@@ -207,7 +256,9 @@ def build_model(spec: str, system: str | None = None) -> Model:
             raise ModelError("the rule model needs a rules file: rule:<path to rules.json>")
         return RuleModel.from_file(Path(argument))
     if kind == "anthropic":
-        return AnthropicModel(model=argument or None, system=system)
+        return AnthropicModel(
+            model=argument or None, system=system, max_tokens=max_tokens or DEFAULT_MAX_TOKENS
+        )
     raise ModelError(
         f"unknown model '{spec}' (use echo, rule:<rules.json>, anthropic or anthropic:<model id>)"
     )

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from evalbench.report import table_cell
+from evalbench.runner import finite_number
 
 # Smaller score differences than this are floating point noise.
 TOLERANCE = 1e-9
@@ -44,6 +45,8 @@ class LoadedReport:
     dataset: str
     metrics: tuple[str, ...]
     rows: dict[str, ReportRow]
+    #: The evalbench version that wrote the report; ``None`` before 0.2.0.
+    version: str | None = None
 
     @property
     def errors(self) -> int:
@@ -53,6 +56,7 @@ class LoadedReport:
     def to_dict(self) -> dict[str, Any]:
         """Serialise the report's header to a JSON-compatible dict."""
         return {
+            "evalbench_version": self.version,
             "model": self.model,
             "dataset": self.dataset,
             "metrics": list(self.metrics),
@@ -155,6 +159,14 @@ class Comparison:
     def warnings(self) -> list[str]:
         """Plain sentences about what could not be compared."""
         notes: list[str] = []
+        if self.old.version != self.new.version:
+            notes.append(
+                f"The reports were written by different evalbench versions "
+                f"({_version_label(self.old.version)} and {_version_label(self.new.version)}). "
+                "Text normalisation can differ between versions, so a score change may not "
+                "be a model change. Run 'evalbench rescore' on the older report to score "
+                "both the same way."
+            )
         if not self.metrics:
             notes.append("The reports have no metric in common, so no scores were compared.")
         for side, names in (("old", self.metrics_only_in_old), ("new", self.metrics_only_in_new)):
@@ -190,6 +202,10 @@ class Comparison:
         return data
 
 
+def _version_label(version: str | None) -> str:
+    return "before 0.2.0" if version is None else version
+
+
 def _rounded(value: float | None) -> float | None:
     return None if value is None else round(value, 6)
 
@@ -212,9 +228,13 @@ def _parse_row(record: Any, metrics: Sequence[str], where: str) -> ReportRow:
             raise ReportError(f"{where}: 'error' must be a string or null")
         return row
     for name in metrics:
-        value = row.scores.get(name)
-        if not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ReportError(f"{where}: no usable '{name}' score for example '{row.id}'")
+        value = finite_number(row.scores.get(name))
+        if value is None:
+            raise ReportError(
+                f"{where}: no usable '{name}' score for example '{row.id}' "
+                "(a score must be a finite number)"
+            )
+        row.scores[name] = value
     return row
 
 
@@ -230,6 +250,8 @@ def load_report(path: Path) -> LoadedReport:
         raise ReportError(f"report not found: {path}") from exc
     except OSError as exc:
         raise ReportError(f"cannot read report: {path} ({exc.strerror})") from exc
+    except RecursionError as exc:
+        raise ReportError(f"{path}: not valid JSON (nested too deeply)") from exc
     except ValueError as exc:  # invalid JSON or invalid UTF-8
         raise ReportError(f"{path}: not valid JSON ({exc})") from exc
 
@@ -241,6 +263,7 @@ def load_report(path: Path) -> LoadedReport:
     if not isinstance(results, list):
         raise ReportError(f"{path}: not an evalbench report ('results' must be a list)")
 
+    version = data.get("evalbench_version")
     rows: dict[str, ReportRow] = {}
     for index, record in enumerate(results):
         row = _parse_row(record, metrics, f"{path}: results[{index}]")
@@ -252,6 +275,7 @@ def load_report(path: Path) -> LoadedReport:
         dataset=str(data.get("dataset", "")),
         metrics=tuple(metrics),
         rows=rows,
+        version=version if isinstance(version, str) else None,
     )
 
 
@@ -381,6 +405,7 @@ def render_comparison(comparison: Comparison) -> str:
     lines += _table(
         ["", "Old", "New"],
         [
+            ["evalbench", _version_label(old.version), _version_label(new.version)],
             ["Model", table_cell(old.model), table_cell(new.model)],
             ["Dataset", table_cell(old.dataset), table_cell(new.dataset)],
             ["Examples", str(len(old.rows)), str(len(new.rows))],

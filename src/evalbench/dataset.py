@@ -30,6 +30,8 @@ class Example:
     input: str
     expected: tuple[str, ...]
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: 1-based line of the dataset file the example came from, if it came from one.
+    line_number: int | None = field(default=None, compare=False)
 
 
 def _parse_expected(value: Any, where: str) -> tuple[str, ...]:
@@ -58,6 +60,7 @@ def parse_example(record: Any, line_number: int, where: str) -> Example:
         input=record["input"],
         expected=_parse_expected(record["expected"], where),
         metadata=metadata,
+        line_number=line_number,
     )
 
 
@@ -90,6 +93,8 @@ def _read_examples(path: Path, limit: int | None) -> list[Example]:
                 record = json.loads(line)
             except json.JSONDecodeError as exc:
                 raise DatasetError(f"{where}: invalid JSON ({exc.msg})") from exc
+            except RecursionError as exc:
+                raise DatasetError(f"{where}: invalid JSON (nested too deeply)") from exc
             example = parse_example(record, line_number, where)
             if example.id in seen:
                 raise DatasetError(f"{where}: duplicate id '{example.id}'")

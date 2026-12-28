@@ -26,10 +26,16 @@ def run_cli(tmp_path: Path, *extra: str) -> int:
 def run_with_errors(tmp_path: Path, *extra: str) -> int:
     """Three examples: two score 1.0 and one errors, so the mean is 0.667."""
     dataset = tmp_path / "data.jsonl"
-    lines = [{"input": "x", "expected": pattern} for pattern in ("x", "x", "(unclosed")]
+    lines = [{"input": text, "expected": "x"} for text in ("x", "x", "boom")]
     dataset.write_text("\n".join(map(json.dumps, lines)), encoding="utf-8")
+    # The response refers to a group the pattern does not have, so that example errors.
+    rules = tmp_path / "rules.json"
+    rules.write_text(
+        json.dumps({"default": "x", "rules": [{"pattern": "boom", "response": "\\1"}]}),
+        encoding="utf-8",
+    )
     return main([
-        "run", "--dataset", str(dataset), "--model", "echo", "--metrics", "regex_match",
+        "run", "--dataset", str(dataset), "--model", f"rule:{rules}", "--metrics", "regex_match",
         "--out-dir", str(tmp_path), *extra,
     ])
 

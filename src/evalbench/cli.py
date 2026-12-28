@@ -1,4 +1,4 @@
-"""Command line interface: ``evalbench run``, ``evalbench compare`` and ``evalbench metrics``."""
+"""Command line interface: ``evalbench run``, ``rescore``, ``compare`` and ``metrics``."""
 
 from __future__ import annotations
 
@@ -18,10 +18,18 @@ from evalbench.compare import (
 )
 from evalbench.dataset import DatasetError, load_jsonl
 from evalbench.gate import ThresholdError, missed_thresholds, parse_thresholds
-from evalbench.metrics import METRICS, MetricError, resolve_metrics
-from evalbench.models import ModelError, build_model
-from evalbench.report import write_reports
-from evalbench.runner import RunResult, run_eval
+from evalbench.metrics import METRICS, Metric, MetricError, resolve_metrics
+from evalbench.models import DEFAULT_MAX_TOKENS, ModelError, build_model
+from evalbench.partial import (
+    RESULTS_FILE,
+    PartialResultsError,
+    PartialWriter,
+    load_partial,
+    run_settings,
+)
+from evalbench.report import REPORT_FILES, OutputError, check_output_dir, write_reports
+from evalbench.rescore import read_report, rescore_report
+from evalbench.runner import ExampleResult, RunResult, run_eval, validate_examples
 
 DEFAULT_METRICS = "exact_match,token_f1"
 
@@ -29,6 +37,33 @@ EXIT_OK = 0
 EXIT_EXAMPLE_ERRORS = 1
 EXIT_BAD_INPUT = 2
 EXIT_BELOW_THRESHOLD = 3
+EXIT_INTERRUPTED = 130
+
+
+def _add_scoring_options(command: argparse.ArgumentParser) -> None:
+    """Options shared by ``run`` and ``rescore``."""
+    command.add_argument(
+        "--group-by",
+        default=None,
+        metavar="KEY",
+        help="also report mean scores per value of this dataset field (for example: category)",
+    )
+    command.add_argument(
+        "--fail-under",
+        action="append",
+        default=[],
+        metavar="METRIC=VALUE",
+        help=(
+            f"exit with code {EXIT_BELOW_THRESHOLD} if the mean of METRIC is below VALUE (0 to 1); "
+            "errored examples count as 0; repeatable"
+        ),
+    )
+    command.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help=f"seed for the bootstrap confidence intervals (default: {DEFAULT_SEED})",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -62,28 +97,53 @@ def build_parser() -> argparse.ArgumentParser:
         "--out-dir",
         type=Path,
         default=Path("reports"),
-        help="folder for report.json and report.md (default: reports)",
+        help=f"folder for report.json, report.md and {RESULTS_FILE} (default: reports)",
     )
     run_cmd.add_argument(
         "--system", default=None, help="system prompt (used by the anthropic model only)"
     )
-
     run_cmd.add_argument(
-        "--fail-under",
-        action="append",
-        default=[],
-        metavar="METRIC=VALUE",
+        "--max-tokens",
+        type=int,
+        default=None,
+        metavar="N",
         help=(
-            f"exit with code {EXIT_BELOW_THRESHOLD} if the mean of METRIC is below VALUE (0 to 1); "
-            "errored examples count as 0; repeatable"
+            "longest reply to ask for, in tokens (anthropic model only; "
+            f"default: {DEFAULT_MAX_TOKENS}). A reply cut off at this limit is marked as truncated"
         ),
     )
     run_cmd.add_argument(
-        "--seed",
-        type=int,
-        default=DEFAULT_SEED,
-        help=f"seed for the bootstrap confidence intervals (default: {DEFAULT_SEED})",
+        "--resume",
+        action="store_true",
+        help=(
+            f"continue an interrupted run: reuse the outputs saved in {RESULTS_FILE} in "
+            "--out-dir and only call the model for the examples that are missing or errored"
+        ),
     )
+    run_cmd.add_argument(
+        "--progress",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="print one line per finished example on stderr (default: only on a terminal)",
+    )
+    _add_scoring_options(run_cmd)
+
+    rescore_cmd = commands.add_parser(
+        "rescore", help="score the outputs in a report.json again, without calling a model"
+    )
+    rescore_cmd.add_argument("report", type=Path, help="the report.json to score again")
+    rescore_cmd.add_argument(
+        "--metrics",
+        default=None,
+        help="comma-separated metric names (default: the metrics of the report)",
+    )
+    rescore_cmd.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="folder for the new report.json and report.md (default: 'rescored' beside the report)",
+    )
+    _add_scoring_options(rescore_cmd)
 
     compare_cmd = commands.add_parser(
         "compare", help="show what changed between two report.json files"
@@ -105,8 +165,12 @@ def format_summary(run: RunResult) -> str:
         f"Model:    {run.model}",
         f"Dataset:  {run.dataset}",
         f"Examples: {run.total} ({run.errors} errors)",
-        "",
     ]
+    if run.truncated:
+        lines.append(f"Truncated: {run.truncated} (output cut off at the token limit)")
+    if run.resumed:
+        lines.append(f"Resumed:  {run.resumed} results reused from an earlier run")
+    lines.append("")
     if run.bootstrap is None:
         lines += [f"{'metric'.ljust(width)}  mean", f"{'-' * width}  -----"]
         lines.extend(f"{name.ljust(width)}  {run.aggregate[name]:.3f}" for name in run.metrics)
@@ -122,6 +186,29 @@ def format_summary(run: RunResult) -> str:
     return "\n".join(lines)
 
 
+def format_groups(run: RunResult) -> str:
+    """Render the per-group means of a ``--group-by`` run as an aligned table."""
+    header = [run.group_by or "group", "examples", "errors", *run.metrics]
+    rows = [
+        [
+            " ".join(name.split()) or "-",
+            str(group.examples),
+            str(group.errors),
+            *(f"{group.aggregate[metric]:.3f}" for metric in run.metrics),
+        ]
+        for name, group in run.groups.items()
+    ]
+    widths = [max(len(row[column]) for row in (header, *rows)) for column in range(len(header))]
+
+    def line(cells: Sequence[str]) -> str:
+        first, *rest = (cell for cell in cells)
+        padded = [first.ljust(widths[0])]
+        padded += [cell.rjust(width) for cell, width in zip(rest, widths[1:])]
+        return "  ".join(padded).rstrip()
+
+    return "\n".join([line(header), line(["-" * width for width in widths]), *map(line, rows)])
+
+
 def format_thresholds(run: RunResult, thresholds: Mapping[str, float]) -> str:
     """Render each ``--fail-under`` check as one line."""
     missed = missed_thresholds(run.aggregate, thresholds)
@@ -135,51 +222,35 @@ def format_thresholds(run: RunResult, thresholds: Mapping[str, float]) -> str:
     return "\n".join(lines)
 
 
-def _run(args: argparse.Namespace) -> int:
-    if args.concurrency <= 0:
-        print("error: --concurrency must be a positive integer", file=sys.stderr)
-        return EXIT_BAD_INPUT
-    if args.limit is not None and args.limit <= 0:
-        print("error: --limit must be a positive integer", file=sys.stderr)
-        return EXIT_BAD_INPUT
-    try:
-        metrics = resolve_metrics([name.strip() for name in args.metrics.split(",") if name.strip()])
-        thresholds = parse_thresholds(args.fail_under, list(metrics))
-        examples = load_jsonl(args.dataset, limit=args.limit)
-        model = build_model(args.model, system=args.system)
-    except FileNotFoundError:
-        print(f"error: dataset not found: {args.dataset}", file=sys.stderr)
-        return EXIT_BAD_INPUT
-    except OSError as exc:
-        print(f"error: cannot read dataset: {args.dataset} ({exc.strerror})", file=sys.stderr)
-        return EXIT_BAD_INPUT
-    except (MetricError, ThresholdError, DatasetError, ModelError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_BAD_INPUT
-    try:  # before the run, so a bad path does not waste paid requests
-        args.out_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        print(f"error: cannot create --out-dir {args.out_dir} ({exc.strerror})", file=sys.stderr)
-        return EXIT_BAD_INPUT
+def _metric_names(text: str) -> list[str]:
+    return [name.strip() for name in text.split(",") if name.strip()]
 
-    run = run_eval(
-        examples,
-        model,
-        metrics,
-        concurrency=args.concurrency,
-        dataset_name=args.dataset.as_posix(),
-        seed=args.seed,
-    )
-    json_path, markdown_path = write_reports(run, args.out_dir)
+
+def _finish(run: RunResult, out_dir: Path, thresholds: Mapping[str, float]) -> int:
+    """Write the reports, print the summary and work out the exit code."""
+    try:
+        json_path, markdown_path = write_reports(run, out_dir)
+    except OSError as exc:
+        print(f"error: cannot write the report in {out_dir} ({exc})", file=sys.stderr)
+        return EXIT_BAD_INPUT
 
     print(format_summary(run))
+    if run.group_by:
+        print()
+        print(format_groups(run))
     print()
     print(f"Wrote {json_path.as_posix()}")
     print(f"Wrote {markdown_path.as_posix()}")
     if thresholds:
         print()
         print(format_thresholds(run, thresholds))
-    usage = getattr(model, "usage", None)
+    if run.truncated:
+        print(
+            f"warning: {run.truncated} of {run.total} outputs were cut off at the token limit; "
+            "their scores are for partial answers (raise --max-tokens)",
+            file=sys.stderr,
+        )
+    usage = run.usage
     if usage:
         print(
             f"usage: {usage['requests']} requests, {usage['input_tokens']} input tokens, "
@@ -189,6 +260,117 @@ def _run(args: argparse.Namespace) -> int:
     if missed_thresholds(run.aggregate, thresholds):
         return EXIT_BELOW_THRESHOLD
     return EXIT_EXAMPLE_ERRORS if run.errors else EXIT_OK
+
+
+def _run(args: argparse.Namespace) -> int:
+    if args.concurrency <= 0:
+        print("error: --concurrency must be a positive integer", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    if args.limit is not None and args.limit <= 0:
+        print("error: --limit must be a positive integer", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    if args.max_tokens is not None and args.max_tokens <= 0:
+        print("error: --max-tokens must be a positive integer", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    results_path = args.out_dir / RESULTS_FILE
+    try:
+        metrics = resolve_metrics(_metric_names(args.metrics))
+        thresholds = parse_thresholds(args.fail_under, list(metrics))
+        examples = load_jsonl(args.dataset, limit=args.limit)
+        validate_examples(examples, list(metrics), args.dataset.name)
+        # Before the model is built or called, so a bad path does not waste paid requests.
+        check_output_dir(args.out_dir, (*REPORT_FILES, RESULTS_FILE))
+        model = build_model(args.model, system=args.system, max_tokens=args.max_tokens)
+        settings = run_settings(model.name, args.system, args.max_tokens)
+        earlier = load_partial(results_path, settings) if args.resume else {}
+    except FileNotFoundError:
+        print(f"error: dataset not found: {args.dataset}", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    except OutputError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    except OSError as exc:
+        print(f"error: cannot read dataset: {args.dataset} ({exc.strerror})", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    except (MetricError, ThresholdError, DatasetError, ModelError, PartialResultsError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_BAD_INPUT
+
+    # Only results for examples that are still in the dataset, unchanged, are reused.
+    inputs = {example.id: example.input for example in examples}
+    completed = {
+        id_: result for id_, result in earlier.items() if inputs.get(id_) == result.input
+    }
+    show_progress = sys.stderr.isatty() if args.progress is None else args.progress
+    finished = len(completed)
+    if args.resume and show_progress:
+        print(
+            f"resuming: {finished} of {len(examples)} examples already done", file=sys.stderr
+        )
+
+    try:
+        with PartialWriter(results_path, settings, tuple(completed.values())) as writer:
+
+            def on_complete(result: ExampleResult) -> None:
+                nonlocal finished
+                writer.write(result)
+                finished += 1
+                if show_progress:
+                    status = "error" if result.error is not None else "ok"
+                    if result.truncated:
+                        status += ", truncated"
+                    print(
+                        f"[{finished}/{len(examples)}] {result.id}: {status} "
+                        f"({result.latency_seconds:.1f} s)",
+                        file=sys.stderr,
+                    )
+
+            try:
+                run = run_eval(
+                    examples,
+                    model,
+                    metrics,
+                    concurrency=args.concurrency,
+                    dataset_name=args.dataset.as_posix(),
+                    on_complete=on_complete,
+                    seed=args.seed,
+                    group_by=args.group_by,
+                    completed=completed,
+                )
+            except KeyboardInterrupt:
+                print(
+                    f"interrupted: {finished} of {len(examples)} results are saved in "
+                    f"{results_path.as_posix()}; run the same command with --resume to continue",
+                    file=sys.stderr,
+                )
+                return EXIT_INTERRUPTED
+    except OSError as exc:
+        print(f"error: cannot write {results_path.as_posix()} ({exc})", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    return _finish(run, args.out_dir, thresholds)
+
+
+def _rescore(args: argparse.Namespace) -> int:
+    out_dir = args.out_dir if args.out_dir is not None else args.report.parent / "rescored"
+    try:
+        names = (
+            _metric_names(args.metrics)
+            if args.metrics is not None
+            else list(read_report(args.report)["metrics"])
+        )
+        metrics: dict[str, Metric] = resolve_metrics(names)
+        thresholds = parse_thresholds(args.fail_under, list(metrics))
+        if (out_dir / "report.json").resolve() == args.report.resolve():
+            raise OutputError(
+                "--out-dir is the folder of the report being rescored; "
+                "choose another folder so the original is kept"
+            )
+        check_output_dir(out_dir)
+        run = rescore_report(args.report, metrics, seed=args.seed, group_by=args.group_by)
+    except (ReportError, MetricError, ThresholdError, OutputError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    return _finish(run, out_dir, thresholds)
 
 
 def _compare(args: argparse.Namespace) -> int:
@@ -210,7 +392,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Exit codes: 0 for a clean run, 1 if any example errored, 2 for bad input,
     3 if a ``--fail-under`` threshold was missed (whether or not examples
-    errored). ``compare`` returns 0 or 2.
+    errored), 130 if a run was interrupted. ``compare`` returns 0 or 2.
     """
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -222,6 +404,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_OK
     if args.command == "compare":
         return _compare(args)
+    if args.command == "rescore":
+        return _rescore(args)
     return _run(args)
 
 

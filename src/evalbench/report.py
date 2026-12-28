@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 
 from evalbench.runner import ExampleResult, RunResult
@@ -57,18 +59,70 @@ def _interval_note(run: RunResult) -> list[str]:
     ]
 
 
+def render_group_table(run: RunResult) -> str:
+    """Render the per-group means of a ``--group-by`` run as a Markdown table."""
+    lines = [
+        f"| {table_cell(run.group_by or 'Group')} | Examples | Errors | "
+        + " | ".join(run.metrics)
+        + " |",
+        "| --- | ---: | ---: | " + " | ".join("---:" for _ in run.metrics) + " |",
+    ]
+    for name, group in run.groups.items():
+        means = " | ".join(f"{group.aggregate[metric]:.3f}" for metric in run.metrics)
+        lines.append(f"| {table_cell(name)} | {group.examples} | {group.errors} | {means} |")
+    return "\n".join(lines)
+
+
+def _details(run: RunResult) -> list[str]:
+    lines = [
+        f"- Model: `{run.model}`",
+        f"- Dataset: `{run.dataset}`",
+        f"- Examples: {run.total}",
+        f"- Errors: {run.errors}",
+    ]
+    if run.truncated:
+        lines.append(
+            f"- Truncated: {run.truncated} (the output was cut off at the token limit, "
+            "so its scores are for a partial answer)"
+        )
+    if run.resumed:
+        lines.append(f"- Resumed: {run.resumed} results came from an earlier, interrupted run")
+    lines += [
+        f"- Concurrency: {run.concurrency}",
+        f"- Started (UTC): {run.started_at}",
+        f"- Duration: {run.duration_seconds:.2f} s",
+    ]
+    usage = run.usage
+    if usage:
+        lines.append(
+            f"- Token usage: {usage['input_tokens']} input, {usage['output_tokens']} output "
+            f"over {usage['requests']} requests"
+        )
+    lines.append(f"- evalbench version: {run.evalbench_version}")
+    if run.rescored_from:
+        lines.append(f"- Rescored from a report written by evalbench {run.rescored_from}")
+    return lines
+
+
+def _group_section(run: RunResult) -> list[str]:
+    if not run.group_by:
+        return []
+    return [
+        "",
+        f"## Scores by `{run.group_by}`",
+        "",
+        "Mean per group. An example that errored counts as 0 for every metric.",
+        "",
+        render_group_table(run),
+    ]
+
+
 def render_markdown(run: RunResult) -> str:
     """Render a full Markdown report: run details, aggregates and every example."""
     lines = [
         "# Evaluation report",
         "",
-        f"- Model: `{run.model}`",
-        f"- Dataset: `{run.dataset}`",
-        f"- Examples: {run.total}",
-        f"- Errors: {run.errors}",
-        f"- Concurrency: {run.concurrency}",
-        f"- Started (UTC): {run.started_at}",
-        f"- Duration: {run.duration_seconds:.2f} s",
+        *_details(run),
         "",
         "## Aggregate scores",
         "",
@@ -76,6 +130,7 @@ def render_markdown(run: RunResult) -> str:
         "",
         render_summary_table(run),
         *_interval_note(run),
+        *_group_section(run),
         "",
         "## Per-example results",
         "",
@@ -87,7 +142,7 @@ def render_markdown(run: RunResult) -> str:
             output = table_cell(f"ERROR: {result.error}")
             scores = ["-" for _ in run.metrics]
         else:
-            output = table_cell(result.output)
+            output = table_cell(("[truncated] " if result.truncated else "") + result.output)
             scores = [f"{result.scores[name]:.3f}" for name in run.metrics]
         lines.append(
             f"| {table_cell(result.id)} | {table_cell(result.input)} | {_expected_cell(result)} "
@@ -96,21 +151,63 @@ def render_markdown(run: RunResult) -> str:
     return "\n".join(lines) + "\n"
 
 
+class OutputError(OSError):
+    """Raised when the output folder cannot take the report files."""
+
+
+REPORT_FILES = ("report.json", "report.md")
+
+
+def check_output_dir(out_dir: Path, names: tuple[str, ...] = REPORT_FILES) -> None:
+    """Make sure the files in ``names`` can be written into ``out_dir``.
+
+    Called before a run starts, so that a bad path does not waste the run. The
+    folder is created if needed. A file is created and removed again to prove
+    that the folder is writable, and each name is checked for something in the
+    way: a folder of that name, or a file that cannot be replaced.
+
+    Raises:
+        OutputError: with a message that names the problem.
+    """
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OutputError(f"cannot create --out-dir {out_dir} ({exc.strerror})") from exc
+    try:
+        handle, probe = tempfile.mkstemp(prefix=".evalbench-", suffix=".tmp", dir=out_dir)
+        os.close(handle)
+        os.unlink(probe)
+    except OSError as exc:
+        raise OutputError(f"cannot write to --out-dir {out_dir} ({exc.strerror})") from exc
+    for name in names:
+        target = out_dir / name
+        if target.is_dir():
+            raise OutputError(f"cannot write {target.as_posix()}: a folder with that name exists")
+        if target.exists() and not os.access(target, os.W_OK):
+            raise OutputError(f"cannot write {target.as_posix()}: the file is read-only")
+
+
+def _write_atomically(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` so that a failure leaves any earlier file intact."""
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8", errors="backslashreplace")
+        os.replace(temporary, path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def write_reports(run: RunResult, out_dir: Path) -> tuple[Path, Path]:
     """Write ``report.json`` and ``report.md`` into ``out_dir`` and return both paths.
 
     Text that UTF-8 cannot encode (a lone surrogate, from an escape such as
-    ``\\ud83d`` in a dataset) is written as that same escape.
+    ``\\ud83d`` in a dataset) is written as that same escape. Each file is
+    written to a temporary name first and then moved into place.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     json_path = out_dir / "report.json"
     markdown_path = out_dir / "report.md"
-    json_path.write_text(
-        json.dumps(run.to_dict(), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-        errors="backslashreplace",
-    )
-    markdown_path.write_text(
-        render_markdown(run), encoding="utf-8", errors="backslashreplace"
-    )
+    _write_atomically(json_path, json.dumps(run.to_dict(), indent=2, ensure_ascii=False) + "\n")
+    _write_atomically(markdown_path, render_markdown(run))
     return json_path, markdown_path

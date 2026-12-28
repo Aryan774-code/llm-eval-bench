@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from evalbench import __version__
 from evalbench.cli import main
 from evalbench.compare import ReportError, compare_reports, load_report, render_comparison
 
@@ -194,7 +195,12 @@ def test_cli_compares_a_report_from_before_this_version(
     data = json.loads(capsys.readouterr().out)
     assert data["compared_examples"] == data["unchanged"] == 8
     assert data["aggregate"]["exact_match"] == {"old": 0.375, "new": 0.375, "delta": 0.0}
-    assert data["warnings"] == data["improved"] == data["regressed"] == []
+    assert data["improved"] == data["regressed"] == []
+    # The only warning is that the two reports come from different versions.
+    assert len(data["warnings"]) == 1
+    assert "different evalbench versions" in data["warnings"][0]
+    assert data["old"]["evalbench_version"] is None
+    assert data["new"]["evalbench_version"] == __version__
 
 
 def test_cli_text_output(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
@@ -202,7 +208,8 @@ def test_cli_text_output(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     new = report(tmp_path / "new.json", ["f"], row("a", f=0), row("b", f=0.5), model="n")
     assert main(["compare", str(old), str(new)]) == 0
     out = capsys.readouterr().out
-    assert "| Model    | m       | n       |" in out
+    assert "| evalbench | before 0.2.0 | before 0.2.0 |" in out
+    assert "| Model     | m            | n            |" in out
     assert "| f      | 0.750 | 0.250 | -0.500 |" in out
     assert "- Regressed: 1" in out
     assert "| a   | f      | 1.000 | 0.000 | -1.000 |" in out

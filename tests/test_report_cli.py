@@ -108,9 +108,14 @@ def test_cli_exits_with_one_when_an_example_errors(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
     dataset = tmp_path / "bad.jsonl"
-    dataset.write_text(json.dumps({"input": "x", "expected": "(unclosed"}) + "\n", encoding="utf-8")
+    dataset.write_text(json.dumps({"input": "x", "expected": "x"}) + "\n", encoding="utf-8")
+    # The response refers to a group the pattern does not have, so the example errors.
+    rules = tmp_path / "rules.json"
+    rules.write_text(
+        json.dumps({"rules": [{"pattern": "x", "response": "\\1"}]}), encoding="utf-8"
+    )
     code = main([
-        "run", "--dataset", str(dataset), "--model", "echo", "--metrics", "regex_match",
+        "run", "--dataset", str(dataset), "--model", f"rule:{rules}", "--metrics", "regex_match",
         "--out-dir", str(tmp_path / "out"),
     ])
     assert code == 1
