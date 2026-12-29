@@ -20,6 +20,7 @@ from evalbench.dataset import DatasetError, load_jsonl
 from evalbench.gate import ThresholdError, missed_thresholds, parse_thresholds
 from evalbench.metrics import (
     DEFAULT_REGEX_TIMEOUT,
+    MAX_REGEX_TIMEOUT,
     METRICS,
     Metric,
     MetricError,
@@ -286,7 +287,9 @@ def _set_regex_timeout(seconds: float) -> bool:
         set_regex_timeout(seconds)
     except ValueError:
         print(
-            "error: --regex-timeout must be 0 or a positive number of seconds", file=sys.stderr
+            "error: --regex-timeout must be 0 or a positive number of seconds "
+            f"(at most {MAX_REGEX_TIMEOUT:g})",
+            file=sys.stderr,
         )
         return False
     return True

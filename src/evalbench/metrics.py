@@ -185,6 +185,9 @@ def contains(prediction: str, reference: str) -> float:
 MAX_PATTERN_LENGTH = 1000
 #: Seconds one ``regex_match`` search may take before it is stopped.
 DEFAULT_REGEX_TIMEOUT = 2.0
+#: Longest time limit that can be set, in seconds (one day). Far larger numbers
+#: cannot be waited for on every platform.
+MAX_REGEX_TIMEOUT = 86400.0
 _REGEX_FLAGS = re.IGNORECASE | re.DOTALL
 _regex_timeout: float | None = DEFAULT_REGEX_TIMEOUT
 
@@ -196,20 +199,26 @@ def set_regex_timeout(seconds: float | None) -> None:
     process, faster, and a runaway pattern can hang the run.
 
     Raises:
-        ValueError: if ``seconds`` is negative or not a finite number.
+        ValueError: if ``seconds`` is negative, not a finite number or above
+            :data:`MAX_REGEX_TIMEOUT`.
     """
     global _regex_timeout
     if seconds is None or seconds == 0:
         _regex_timeout = None
         return
-    if not math.isfinite(seconds) or seconds < 0:
-        raise ValueError(f"the regex timeout must be 0 or a positive number of seconds, not {seconds}")
+    if not math.isfinite(seconds) or seconds < 0 or seconds > MAX_REGEX_TIMEOUT:
+        raise ValueError(
+            "the regex timeout must be 0 or a positive number of seconds up to "
+            f"{MAX_REGEX_TIMEOUT:g}, not {seconds}"
+        )
     _regex_timeout = float(seconds)
 
 
 def get_regex_timeout() -> float | None:
     """The time limit of one ``regex_match`` search in seconds, or ``None`` if there is none."""
     return _regex_timeout
+
+
 _OPEN_ENDED_REPEAT = 10
 _REPEATS = {"MAX_REPEAT", "MIN_REPEAT"}
 
@@ -350,7 +359,7 @@ def regex_match(prediction: str, reference: str) -> float:
     except regex_worker.RegexTimeoutError:
         raise MetricError(
             f"regex_match gave up after {timeout:g} s: the pattern {reference!r} backtracks "
-            "too much on this output (see 'regex_match and slow patterns' in the README)"
+            "too much on this output (see 'regex_match has a time limit' in the README)"
         ) from None
     except regex_worker.RegexWorkerError as exc:
         raise MetricError(

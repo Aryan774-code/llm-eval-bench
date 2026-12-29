@@ -13,7 +13,7 @@ a second one only when two threads search at the same moment. A helper that
 runs out of time is killed and replaced.
 
 The cost is one round trip between two processes per search, plus the start of
-a helper process the first time (see "regex_match and slow patterns" in the
+a helper process the first time (see "regex_match has a time limit" in the
 README for measured numbers).
 """
 
