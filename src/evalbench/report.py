@@ -27,6 +27,11 @@ def table_cell(text: str, limit: int | None = CELL_LIMIT) -> str:
     return _PIPE_RE.sub(lambda match: match[1] * 2 + "\\|", flat) or "-"
 
 
+def _one_line(text: str) -> str:
+    """``text`` with every run of whitespace, line breaks included, as one space."""
+    return " ".join(text.split())
+
+
 def _expected_cell(result: ExampleResult) -> str:
     return table_cell(" / ".join(result.expected))
 
@@ -75,8 +80,8 @@ def render_group_table(run: RunResult) -> str:
 
 def _details(run: RunResult) -> list[str]:
     lines = [
-        f"- Model: `{run.model}`",
-        f"- Dataset: `{run.dataset}`",
+        f"- Model: `{_one_line(run.model)}`",
+        f"- Dataset: `{_one_line(run.dataset)}`",
         f"- Examples: {run.total}",
         f"- Errors: {run.errors}",
     ]
@@ -109,7 +114,7 @@ def _group_section(run: RunResult) -> list[str]:
         return []
     return [
         "",
-        f"## Scores by `{run.group_by}`",
+        f"## Scores by `{_one_line(run.group_by)}`",
         "",
         "Mean per group. An example that errored counts as 0 for every metric.",
         "",

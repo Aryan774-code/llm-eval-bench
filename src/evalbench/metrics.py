@@ -314,7 +314,8 @@ def compile_pattern(reference: str) -> re.Pattern[str]:
     try:
         pattern = re.compile(reference, flags)
         parsed = _parse_pattern(reference, flags)
-    except (re.error, RecursionError, OverflowError) as exc:
+    except (re.error, ValueError, RecursionError, OverflowError) as exc:
+        # ValueError: conflicting inline flags such as "(?a)(?u)".
         raise MetricError(f"invalid regular expression {reference!r}: {exc}") from exc
     if _has_nested_repeat(parsed, parsed):
         raise MetricError(
