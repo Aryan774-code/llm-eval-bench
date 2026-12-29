@@ -14,7 +14,7 @@ from evalbench.metrics import contains, exact_match, normalize, rouge_l, token_f
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from reference_cases import (  # noqa: E402 - needs the path set above
+from reference_cases import (
     FIXED_IN_0_3_0,
     KNOWN_DISAGREEMENTS,
     NORMALISATION_PAIRS,

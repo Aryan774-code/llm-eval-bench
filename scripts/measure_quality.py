@@ -18,14 +18,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 
-from reference_cases import (  # noqa: E402 - needs the path set above
+from reference_cases import (
     KNOWN_DISAGREEMENTS,
     NORMALISATION_PAIRS,
     ROUGE_L_CASES,
     TOKEN_F1_CASES,
 )
 
-from evalbench.metrics import Metric, exact_match, rouge_l, token_f1  # noqa: E402
+from evalbench.metrics import Metric, exact_match, rouge_l, token_f1
 
 #: Largest difference from the hand-worked fraction that counts as the same value.
 TOLERANCE = 1e-12

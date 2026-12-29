@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.3.0 - 2026-12-29
+
+### Scores change in this release
+
+Three normalisation bugs are fixed, so the same outputs can score differently
+than under 0.2.0. They were found by a table of hand-judged answer pairs (see
+"Measured quality" in the README). To put an old report on the new rules, run
+`evalbench rescore old/report.json` and compare the result.
+
+Scores that go down (wrong answers that used to get credit):
+
+- The decimal point of a number is kept, so "3.14" is one token. "3.14" no
+  longer equals "3 14", it no longer earns half marks on `token_f1` against
+  "3.15", and `contains` no longer finds "3" or "14" in it.
+- ".5" no longer equals "5". A point that starts a number is read as "0.", so
+  ".5" equals "0.5".
+
+Scores that go up (right answers that used to be missed):
+
+- A fraction typed as one character equals the typed-out one: "½" matches
+  "1/2", and "1½" is read as "1 1/2".
+
+A number with two points, such as the date "12.05.2024", is split at its points
+as before. `regex_match` runs on the raw output and its scores do not change.
+
+### Added
+
+- `regex_match` has a real time limit. Every search runs in a helper process
+  and is stopped after `--regex-timeout SECONDS` (default 2, on `run` and
+  `rescore`). The example is recorded with the error `MetricError: regex_match
+  gave up after 2 s ...`, counts as 0, and the run goes on. This catches the
+  patterns that the check before the run misses, such as `(a|aa)+$`, and works
+  the same on Linux, macOS and Windows. `--regex-timeout 0` switches the limit
+  off and matches in-process. The limit costs about 24 microseconds per search
+  on a short output where an in-process search takes 0.3; the README has the
+  measured numbers.
+- From Python: `evalbench.metrics.set_regex_timeout` and `get_regex_timeout`,
+  and the module `evalbench.regex_worker`.
+- `examples/regex_sample.jsonl`, a small dataset whose references are patterns.
+- Documentation: `docs/tutorial.md`, `docs/reference.md`,
+  `docs/troubleshooting.md`, `SECURITY.md` and `CONTRIBUTING.md`. The README is
+  shorter and links to them.
+- Each version is published on the GitHub Releases page with a wheel and a
+  source archive, built by a workflow when a version tag is pushed.
+- `scripts/measure_quality.py` scores 25 hand-worked `token_f1` cases, 25
+  hand-worked `rouge_l` cases and 77 answer pairs for `exact_match`. The data
+  is synthetic and was written alongside the tool.
+- Property-based tests (hypothesis, in the `dev` extra), a test that runs the
+  commands shown in the README and the tutorial, and a test that fails when a
+  command line option is missing from the reference.
+
+### Fixed
+
+- `--resume` together with `--limit`, or with a dataset that had lost some
+  lines, rewrote `results.jsonl` with only the examples of the current run. The
+  other saved outputs were gone, and the next full `--resume` paid for them
+  again. Saved results that a run does not look at now stay in the file.
+- `--resume` sent an example to the model again when only its scoring had
+  failed, although its output was saved. The saved output is now scored again
+  and the model is not called. Examples whose model call failed are still sent
+  again.
+- A pattern with conflicting inline flags, such as `(?a)(?u)x`, ended in a
+  traceback. It is now refused like any other invalid pattern, with exit code 2.
+- A line break in a model name, dataset path or `--group-by` key broke the
+  details list or a heading of `report.md`. It is now written as a space.
+
+### Changed
+
+- The README told readers that `regex_match` has no time limit; it has one now.
+  The pattern check before the run is unchanged.
+- CI: failing tests are shown on the run's summary page, the type check
+  installs the optional `anthropic` extra, the coverage floor applies on Linux
+  only, and the checkout and setup-python actions are at their current major
+  versions.
+
 ## 0.2.0 - 2026-12-29
 
 ### Scores change in this release
