@@ -7,12 +7,15 @@ every output with one or more metrics, and writes a Markdown and a JSON report.
 The metrics are implemented from scratch and the package has no runtime
 dependencies outside the Python standard library. Two offline models are
 included so the harness can be run and tested without network access. An
-optional adapter evaluates Claude through the official `anthropic` SDK.
+optional adapter evaluates Claude through the official `anthropic` SDK, another
+evaluates any program that answers on its command line, and an optional metric
+lets Claude grade the answers.
 
 Documentation:
 
 - [docs/tutorial.md](docs/tutorial.md): a five-minute walk-through with the bundled files.
 - [docs/reference.md](docs/reference.md): every command, option, setting, file format and exit code.
+- [docs/integration.md](docs/integration.md): for programs that run evalbench: the JSON output, the exit codes, the Python entry point.
 - [docs/troubleshooting.md](docs/troubleshooting.md): the errors you are most likely to meet.
 - [SECURITY.md](SECURITY.md): how to report a problem, and what the tool does and does not protect against.
 - [CONTRIBUTING.md](CONTRIBUTING.md): set-up, the checks to run, and the rules for changes.
@@ -47,14 +50,14 @@ Each version is published on the
 wheel and a source archive. Download the wheel and install the file:
 
 ```bash
-pip install llm_eval_bench-0.3.0-py3-none-any.whl
+pip install llm_eval_bench-0.4.0-py3-none-any.whl
 ```
 
 Do not run `pip install llm-eval-bench`. This project is not published on PyPI,
 so that name there, now or later, is not this code.
 
 For the optional Claude adapter, add the extra: `pip install -e ".[anthropic]"`
-from a clone, or `pip install "llm_eval_bench-0.3.0-py3-none-any.whl[anthropic]"`.
+from a clone, or `pip install "llm_eval_bench-0.4.0-py3-none-any.whl[anthropic]"`.
 
 ## Quick start
 
@@ -104,6 +107,7 @@ two runs, scoring a report again, thresholds for CI, and resuming.
 | `evalbench run` | Runs a model over a dataset, scores the outputs, writes `report.json`, `report.md` and `results.jsonl`. |
 | `evalbench rescore` | Scores the outputs stored in a `report.json` again, without calling a model. |
 | `evalbench compare` | Shows what changed between two `report.json` files, example by example. |
+| `evalbench calibrate` | Checks the optional `llm_judge` metric against hand-scored answers. |
 | `evalbench metrics` | Lists the metric names. |
 
 `evalbench` and `python -m evalbench` are the same command. Useful options of
@@ -115,9 +119,10 @@ two runs, scoring a report again, thresholds for CI, and resuming.
   for the finished examples again.
 - `--seed`: the seed of the bootstrap confidence intervals.
 - `--regex-timeout SECONDS`: the time limit of one `regex_match` search.
+- `--json`: one JSON object on stdout for another program to read.
 
-Exit codes: `0` clean, `1` at least one example errored, `2` bad input,
-`3` a threshold was missed, `130` interrupted.
+Exit codes: `0` clean, `1` at least one example errored, `2` bad usage or bad
+input, `3` a threshold was missed, `130` interrupted.
 
 ### Metrics
 
@@ -138,6 +143,16 @@ the articles "a", "an" and "the" are removed in front of a word. The minus sign
 of "-5" and the decimal point of "3.14" are kept. The full rules are in the
 [reference](docs/reference.md#how-text-is-normalised).
 
+A sixth metric, `llm_judge`, is optional and off by default. It asks Claude to
+grade each answer from 1 to 5 against the references and a versioned rubric.
+Verdicts are cached on disk, a malformed verdict is retried once and then
+recorded as an error, `--judge-budget` caps the requests and `--judge-dry-run`
+counts them first. Judged scores are not repeatable and the report says so.
+`evalbench calibrate` compares a judge with 40 hand-scored answers. All of
+this has only been run against a stub judge, never a real model, so there is
+no agreement number here: [check the judge](docs/reference.md#checking-the-judge)
+with your own key before you rely on it.
+
 An example that errored, in the model or in a metric, counts as 0 for every
 metric. It stays in the denominator, so failures lower the mean instead of
 disappearing from it.
@@ -148,7 +163,8 @@ disappearing from it.
 | --- | --- |
 | `echo` | Returns the input unchanged. |
 | `rule:<rules.json>` | Returns the response of the first regex rule that matches the input, or a default. |
-| `anthropic` / `anthropic:<model id>` | One Messages API request per example. Needs `ANTHROPIC_API_KEY`. Every example is a billed request; start with `--limit 2`. |
+| `anthropic` / `anthropic:<model id>` | One Messages API request per example. Needs `ANTHROPIC_API_KEY`. Every example is a billed request; start with `--limit 2`. `--base-url` or `ANTHROPIC_BASE_URL` sends the requests, and the key, to another address such as a local gateway. |
+| `command:<command.json>` | Starts a program once per example, without a shell, and scores its output or one field of its JSON output. [Examples](examples/command/README.md) for `docuquery ask --json` and `mini-agent`. |
 
 From Python, any object with a `name` and a `generate(prompt)` method works:
 
@@ -169,8 +185,11 @@ print(run.bootstrap.intervals)
 write_reports(run, Path("reports"))
 ```
 
-The test suite exercises the Claude adapter only against a stub client object,
-so there is no sample output or score for it here.
+The Claude paths (the adapter, the base URL and the judge) are tested only
+against stubs: a stub client object, and the real SDK talking to a stub server
+on 127.0.0.1. No test calls a live service, so there is no sample output or
+score for Claude here. The `command` examples are tested with stand-in
+programs, not with the real docuquery or mini-agent.
 
 ### `regex_match` has a time limit
 
@@ -236,14 +255,27 @@ The suite runs offline. Besides ordinary unit tests it has the hand-worked
 reference cases above, property-based tests (hypothesis) for the metrics, the
 normalisation, the report round trip and the confidence intervals, a test that
 runs the commands in this README and the tutorial and compares their output,
-and a test that fails when a command line option is missing from the reference.
+a test that fails when a command line option is missing from the reference,
+and tests that compare what `--json` prints with docs/integration.md.
 [CONTRIBUTING.md](CONTRIBUTING.md) lists the checks that CI runs.
+
+## Stability
+
+The tool stays at 0.x. Inside 0.4.x these will not change: the JSON shapes
+printed by `--json` and written to `report.json`, the exit codes, the keys of a
+`command:` configuration and the `evaluate()` function, all as written in
+[docs/integration.md](docs/integration.md). Keys may be added. Everything else
+may change in any release: the text output, `report.md`, the other Python
+modules, the judge's prompt and rubric (their versions are in every report),
+and the scores themselves, which the changelog calls out when they move.
 
 ## Limitations
 
-- All five metrics compare surface text. A correct answer phrased differently
-  from the reference scores low, and a fluent wrong answer that reuses the
-  reference's words scores high. There is no semantic or model-graded metric.
+- The five text metrics compare surface text. A correct answer phrased
+  differently from the reference scores low, and a fluent wrong answer that
+  reuses the reference's words scores high. The optional `llm_judge` metric
+  judges meaning, at the price of a request per example and scores that are
+  not repeatable; its agreement with people has not been measured here.
 - Normalisation is English-centric (it removes "a", "an", "the") and splits on
   whitespace, so it is not suitable for languages without spaces between words.
 - Punctuation is replaced by a space, so "U.S.A." is three tokens and does not
@@ -265,9 +297,9 @@ and a test that fails when a command line option is missing from the reference.
   above), and a search that hits the limit costs the whole limit.
 - Concurrency uses threads. That suits models that wait on the network; it
   does not speed up CPU-bound models.
-- There is no retry, rate limiting or caching. `--resume` compares only the id
-  and the input of an example, so it does not notice other changes that should
-  change the prompt.
+- There is no retry, rate limiting or caching of model outputs; only judge
+  verdicts are cached. `--resume` compares only the id and the input of an
+  example, so it does not notice other changes that should change the prompt.
 - A truncated reply is flagged, not excluded. Its score still counts in the mean.
 - Each example is a single prompt string. Multi-turn conversations and tool
   use are not supported.

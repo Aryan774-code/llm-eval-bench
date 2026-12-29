@@ -15,7 +15,10 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-Nothing in the test suite touches the network, and no API key is needed.
+No request of the test suite leaves the machine and no API key is needed. The
+tests of the Claude paths run the real `anthropic` SDK against a stub server on
+127.0.0.1, and the tests of the `command` model run fake programs written in
+Python.
 
 ## The checks
 

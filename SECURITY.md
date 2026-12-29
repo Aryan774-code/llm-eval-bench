@@ -35,7 +35,16 @@ by the official SDK when you select that model.
   refuses to overwrite the report it reads.
 - **The API key leaking into files.** The key is read from
   `ANTHROPIC_API_KEY`, passed to the SDK, and never written to a report, to
-  `results.jsonl` or to the terminal.
+  `results.jsonl`, to the judge's cache or to the terminal. It is sent to one
+  address: `--base-url`, else `ANTHROPIC_BASE_URL`, else the SDK's default.
+  Tests check both with the real SDK against a local stub.
+- **Shell injection through a dataset.** The `command` model starts its
+  program with an argument list and no shell, so a question is one argument
+  whatever it contains.
+- **Instructions hidden in an answer that is being judged.** The `llm_judge`
+  metric sends the question, the references and the answer as one JSON object
+  and tells the judge that they are data. This lowers the risk; it does not
+  remove it, and a judged score is an opinion of a model, not a measurement.
 - **Table injection in `report.md`.** Pipes and line breaks in inputs, outputs
   and names are escaped or flattened so that a cell cannot break the table.
 
@@ -50,6 +59,18 @@ by the official SDK when you select that model.
   Markdown or HTML in an output is kept, so a viewer that renders HTML will
   render it. Outputs printed in a terminal are not printed by this tool, but if
   you `cat` a report, any terminal escape sequences in it reach your terminal.
+- **Command configurations.** `command:<file>` runs the program the file
+  names, with your permissions, once per example, and gives it every `input`
+  of the dataset. Only use configurations you wrote or read. The values of its
+  `env` key are not written to reports or errors, but the file itself is plain
+  text: do not put a key in it. The end of the program's standard error is
+  copied into the report when it fails.
+- **Where the base URL points.** `--base-url` and `ANTHROPIC_BASE_URL` are
+  used as given, `http://` included. Whoever runs that address receives your
+  key and every input.
+- **What the judge is sent.** With `llm_judge`, every question, reference and
+  model output leaves your machine and is billed, one request per example.
+  `--judge-budget` caps the requests and `--judge-dry-run` counts them.
 - **Rules files.** `rule:<file>` compiles the file's patterns without the
   checks and without the time limit that `regex_match` has. Only use rules
   files you wrote or read.

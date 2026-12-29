@@ -18,8 +18,8 @@ from evalbench.cli import build_parser, main
 ROOT = Path(__file__).resolve().parent.parent
 DOCUMENTS = ["README.md", "docs/tutorial.md"]
 REQUIRED = [
-    "docs/tutorial.md", "docs/reference.md", "docs/troubleshooting.md", "SECURITY.md",
-    "CONTRIBUTING.md",
+    "docs/tutorial.md", "docs/reference.md", "docs/troubleshooting.md", "docs/integration.md",
+    "SECURITY.md", "CONTRIBUTING.md",
 ]
 _VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+\b")
 
@@ -133,7 +133,7 @@ def section(text: str, heading: str) -> str:
     match = re.search(
         rf"^{re.escape(heading)}\n(.*?)(?=^{level} |\Z)", text, re.MULTILINE | re.DOTALL
     )
-    assert match, f"docs/reference.md has no section '{heading}'"
+    assert match, f"the document has no section '{heading}'"
     return match[1]
 
 
@@ -168,9 +168,30 @@ def test_every_exit_code_metric_and_setting_is_in_the_reference():
             assert f"| `{getattr(cli, name)}` |" in codes, name
     for metric in metrics.METRICS:
         assert f"`{metric}`" in reference
-    for variable in (models.MODEL_ENV_VAR, models.API_KEY_ENV_VAR, "HYPOTHESIS_PROFILE"):
+    from evalbench import judge
+
+    for variable in (
+        models.MODEL_ENV_VAR, models.API_KEY_ENV_VAR, models.BASE_URL_ENV_VAR,
+        judge.JUDGE_MODEL_ENV_VAR, "HYPOTHESIS_PROFILE",
+    ):
         assert f"`{variable}`" in reference
     assert f"`{models.DEFAULT_MODEL}`" in reference
+    assert f"`{judge.DEFAULT_JUDGE_MODEL}`" in reference
+    assert f"`{judge.DEFAULT_CACHE_DIR.as_posix()}`" in reference
+    for key in models._COMMAND_KEYS:
+        assert f"| `{key}` |" in section(reference, "### The `command` model")
+
+
+def test_the_readme_has_a_stability_section_and_says_what_was_only_run_against_stubs():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    stability = section(readme, "## Stability")
+    assert "0.x" in stability and "0.4.x" in stability
+    assert "docs/integration.md" in stability
+    flat = " ".join(readme.split())
+    assert "only been run against a stub judge" in flat
+    assert "No test calls a live service" in flat
+    reference = " ".join((ROOT / "docs" / "reference.md").read_text(encoding="utf-8").split())
+    assert "only ever been run against a stub judge" in reference
 
 
 # --- release notes and workflows ------------------------------------------------

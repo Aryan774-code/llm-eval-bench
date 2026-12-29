@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.4.0 - 2026-12-29
+
+### Scores change in this release
+
+- The backtick is treated as punctuation by `exact_match`, `contains`,
+  `token_f1` and `rouge_l`. An output such as "Run `make test` first" used to
+  be tokenised with the backticks stuck to the words, so `contains` did not
+  find "make test" in it. Scores of outputs with Markdown code can go up;
+  nothing else changes. `regex_match` runs on the raw output and is not
+  affected. To put an old report on the new rule, run `evalbench rescore`.
+
+### Added
+
+- **`--json` on `run`, `rescore`, `metrics` and `calibrate`** prints one JSON
+  object on stdout and nothing else there; messages stay on stderr. Every
+  object, `report.json` and `compare --json` included, now carries
+  `"schema_version": 1`. The shapes, with captured examples, are in the new
+  [docs/integration.md](docs/integration.md), and tests compare real output
+  with that page.
+- **`from evalbench import evaluate`**: one documented function that runs a
+  dataset through a model and returns the run.
+- **`command` model.** `--model command:<file.json>` starts a configured
+  program once per example, without a shell, with the question as an argument
+  or on standard input, a timeout, and an optional `json_path` that picks the
+  answer out of JSON output. A failing or slow program is an example error.
+  Two example configurations with datasets are in `examples/command/`, for
+  `docuquery ask --json` and for `mini-agent`.
+- **`llm_judge` metric, optional and off by default.** Claude grades each
+  answer from 1 to 5 against the references and a rubric. The prompt and the
+  rubric are versioned and written into the report with the judge model;
+  verdicts are cached on disk by a hash of prompt, rubric, model, question,
+  answer and references; a malformed verdict is retried once and then
+  recorded as an example error; `--judge-budget` caps the requests and
+  `--judge-dry-run` counts them without sending any; the reports say that
+  judged scores are not repeatable. New options: `--judge-model`,
+  `--judge-rubric`, `--judge-cache`, `--judge-budget`, `--judge-dry-run`, and
+  the `EVALBENCH_JUDGE_MODEL` variable.
+- **`evalbench calibrate`** runs the judge over 40 hand-scored answers that
+  ship with the package, or a set of your own, and reports exact agreement,
+  agreement within one point, mean absolute error and weighted kappa. It has
+  only been run against a stub judge.
+- **`--base-url` and `ANTHROPIC_BASE_URL`** set the address the anthropic model
+  and the judge send to, for example a local gateway. The key goes to that
+  address only.
+- A "Stability" section in the README.
+
+### Fixed
+
+- `--regex-timeout` accepted values too large to wait for, such as `1e300`.
+  The run then started and every example errored with `OverflowError`. Values
+  above 86400 are now refused with exit code 2 before the run.
+- The error of a `regex_match` search that ran out of time pointed to a README
+  section that does not exist. It now names the real one.
+- The hint shown when the `anthropic` package is missing said
+  `pip install "llm-eval-bench[anthropic]"`, a name on PyPI that is not this
+  project. It now names the extra and the install from a clone.
+
+### Changed
+
+- `report.json` has two new keys, `schema_version` and `judge` (null unless
+  `llm_judge` ran). Each result, in `report.json` and in `results.jsonl`, has
+  a new `judge` key. `compare --json` has `schema_version` and `command`.
+  Nothing was removed.
+- The header of `results.jsonl` has a `command` key. Files written by 0.3.0
+  can still be resumed.
+- `evalbench metrics` lists `llm_judge` as a sixth name.
+- The `dev` extra installs the `anthropic` SDK, because the tests now run the
+  real SDK against a stub server on 127.0.0.1. The package itself still has no
+  required dependency, and without the `anthropic` extra nothing new is
+  imported.
+
 ## 0.3.0 - 2026-12-29
 
 ### Scores change in this release

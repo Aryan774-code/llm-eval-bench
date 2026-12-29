@@ -92,6 +92,50 @@ unknown model id. The run goes on and exits with code 1. Run the same command
 with `--resume` to try only the failed examples again; there is no automatic
 retry. A lower `--concurrency` helps with rate limits.
 
+## Every anthropic example fails after `--base-url` or `ANTHROPIC_BASE_URL` was set
+
+The address is used as it is, and the SDK adds `/v1/messages` to it. Give the
+address of the server without that path, starting with `http://` or
+`https://`. A 401 from a gateway usually means it reads the key from another
+header than the one your SDK sends: current releases of the `anthropic` package
+send `Authorization: Bearer <key>`, older ones `x-api-key: <key>`.
+
+## `error: ...: the program '...' was not found on PATH`
+
+The first item of `argv` in a `command:` configuration is not an installed
+program. Install it in the same environment as evalbench, or write its full
+path. Nothing was run.
+
+## Examples have errors such as `ModelError: 'docuquery' exited with code 2: ...`
+
+The program of a `command:` model failed for that example. The text after the
+code is the end of what it printed to standard error. Run the same command by
+hand with one question to see it whole. Other errors of this kind:
+`did not finish within 60 s` (raise `timeout_seconds`), `is not valid JSON`
+(the program printed something else than JSON, often a warning on standard
+output), and `has no 'answer'` (the `json_path` is not in the output).
+
+## `error: the llm_judge metric needs a judge` or `ANTHROPIC_API_KEY is not set; it is required for the llm_judge metric`
+
+`llm_judge` asks Claude, so it needs `pip install -e ".[anthropic]"` and a key.
+`--judge-dry-run` needs neither and shows what a run would send.
+
+## Examples have errors such as `JudgeError: no valid verdict after two tries`
+
+The judge's reply was not a verdict twice in a row, so the example has no
+score; nothing is guessed. Other judge errors: `the judge budget of N calls is
+used up` (run again with `--resume` and a larger `--judge-budget`; the model is
+not called again and cached verdicts are free), `judge request failed` (the
+request itself failed, for example at a gateway that rejects
+`output_config`), and `the judge model declined to grade this example`.
+
+## The `llm_judge` scores changed although nothing else did
+
+They are not repeatable: see [the reference](reference.md#the-llm_judge-metric).
+Verdicts in `--judge-cache` are reused, so a change means the cache was
+deleted or moved, or the judge model, the rubric, the question, the answer or
+a reference changed.
+
 ## `warning: 3 of 50 outputs were cut off at the token limit`
 
 Those replies reached `--max-tokens`. They were scored as they are. Raise
@@ -126,7 +170,7 @@ of those rows.
 
 ## The scores differ from an older report of the same outputs
 
-The scoring rules changed in 0.2.0 and again in 0.3.0; the
+The scoring rules changed in 0.2.0, in 0.3.0 and (backticks only) in 0.4.0; the
 [changelog](../CHANGELOG.md) lists how. `evalbench compare` prints a note when
 two reports come from different versions. Run `evalbench rescore` on the older
 report and compare the result.
