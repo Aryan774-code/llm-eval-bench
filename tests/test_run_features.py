@@ -200,7 +200,12 @@ def test_truncation_usage_and_version_are_recorded(
     client = StubClient()
     captured: dict[str, Any] = {}
 
-    def build(spec: str, system: str | None = None, max_tokens: int | None = None) -> Any:
+    def build(
+        spec: str,
+        system: str | None = None,
+        max_tokens: int | None = None,
+        base_url: str | None = None,
+    ) -> Any:
         captured["max_tokens"] = max_tokens
         return AnthropicModel(model="stub", client=client, max_tokens=max_tokens or 4096)
 

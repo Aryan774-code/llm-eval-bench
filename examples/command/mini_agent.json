@@ -1,0 +1,7 @@
+{
+  "name": "mini-agent",
+  "argv": ["mini-agent", "run", "--model", "scripted", "--script", "demo.json", "--sandbox", "sandbox", "--json", "--", "{input}"],
+  "input": "argument",
+  "timeout_seconds": 120,
+  "json_path": ["final_answer", "answer", "output"]
+}

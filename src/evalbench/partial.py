@@ -32,9 +32,14 @@ def _dump(record: dict[str, Any]) -> str:
     return json.dumps(record, ensure_ascii=True) + "\n"
 
 
-def run_settings(model: str, system: str | None, max_tokens: int | None) -> dict[str, Any]:
-    """The settings that decide what a model outputs. A resumed run must match them."""
-    return {"model": model, "system": system, "max_tokens": max_tokens}
+def run_settings(
+    model: str, system: str | None, max_tokens: int | None, command: str | None = None
+) -> dict[str, Any]:
+    """The settings that decide what a model outputs. A resumed run must match them.
+
+    ``command`` is the fingerprint of a command model's configuration.
+    """
+    return {"model": model, "system": system, "max_tokens": max_tokens, "command": command}
 
 
 def load_partial(path: Path, settings: dict[str, Any]) -> dict[str, ExampleResult]:

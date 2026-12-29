@@ -14,11 +14,14 @@ from typing import Any
 from evalbench import __version__
 from evalbench.bootstrap import DEFAULT_SEED, BootstrapResult, bootstrap_means
 from evalbench.dataset import DatasetError, Example
+from evalbench.judge import Judge
 from evalbench.metrics import Metric, MetricError, score, validate_reference
 from evalbench.models import Generation, Model
 
 ProgressCallback = Callable[["ExampleResult"], None]
 
+#: Version of the JSON shapes this package writes. See docs/integration.md.
+SCHEMA_VERSION = 1
 #: Group name for examples that do not have the ``--group-by`` key.
 MISSING_GROUP = "(missing)"
 
@@ -45,6 +48,9 @@ class ExampleResult:
     stop_reason: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    #: The verdict of the ``llm_judge`` metric: its 1 to 5 score, its reasoning
+    #: and whether it came from the cache. ``None`` when that metric did not run.
+    judge: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise the result to a JSON-compatible dict."""
@@ -64,6 +70,7 @@ class ExampleResult:
                 else {"input_tokens": self.input_tokens, "output_tokens": self.output_tokens}
             ),
             "metadata": self.metadata,
+            "judge": self.judge,
         }
 
     @classmethod
@@ -108,6 +115,7 @@ class ExampleResult:
         usage = usage if isinstance(usage, dict) else {}
         metadata = record.get("metadata")
         stop_reason = record.get("stop_reason")
+        judge = record.get("judge")
         return cls(
             id=record["id"],
             input=record["input"],
@@ -121,6 +129,7 @@ class ExampleResult:
             stop_reason=stop_reason if isinstance(stop_reason, str) else None,
             input_tokens=_token_count(usage.get("input_tokens")),
             output_tokens=_token_count(usage.get("output_tokens")),
+            judge=dict(judge) if isinstance(judge, dict) else None,
         )
 
 
@@ -176,6 +185,8 @@ class RunResult:
     resumed: int = 0
     #: Version that wrote the report this run was rescored from, if it was.
     rescored_from: str | None = None
+    #: Settings and counters of the ``llm_judge`` metric, if it ran.
+    judge: dict[str, Any] | None = None
 
     @property
     def total(self) -> int:
@@ -211,6 +222,7 @@ class RunResult:
     def to_dict(self) -> dict[str, Any]:
         """Serialise the run to a JSON-compatible dict."""
         return {
+            "schema_version": SCHEMA_VERSION,
             "evalbench_version": self.evalbench_version,
             "model": self.model,
             "dataset": self.dataset,
@@ -228,6 +240,7 @@ class RunResult:
             "confidence_intervals": self.bootstrap.to_dict() if self.bootstrap else None,
             "group_by": self.group_by,
             "groups": {name: group.to_dict() for name, group in self.groups.items()},
+            "judge": self.judge,
             "results": [result.to_dict() for result in self.results],
         }
 
@@ -256,17 +269,49 @@ def validate_examples(
                     ) from exc
 
 
+def score_example(
+    question: str, output: str, expected: Sequence[str], metrics: Mapping[str, Metric]
+) -> tuple[dict[str, float], str | None, dict[str, Any] | None]:
+    """Score one output with every metric. Returns ``(scores, error, verdict)``.
+
+    A :class:`evalbench.judge.Judge` among the metrics is asked once per
+    example, with the question and all references; its verdict is the third
+    item, otherwise ``None``. If a metric raises, the scores are empty and the
+    error says why.
+    """
+    scores: dict[str, float] = {}
+    verdict: dict[str, Any] | None = None
+    try:
+        for name, metric in metrics.items():
+            if isinstance(metric, Judge):
+                graded = metric.grade(question, output, expected)
+                scores[name] = graded.value
+                verdict = graded.to_dict()
+            else:
+                scores[name] = score(metric, output, expected)
+    except Exception as exc:  # noqa: BLE001 - a failing example must not stop the whole run
+        return {}, f"{type(exc).__name__}: {exc}", None
+    return scores, None, verdict
+
+
 def score_output(
     output: str, expected: Sequence[str], metrics: Mapping[str, Metric]
 ) -> tuple[dict[str, float], str | None]:
     """Score one output with every metric. Returns ``(scores, error)``.
 
-    If a metric raises, the scores are empty and the error says why.
+    Like :func:`score_example` without a question, for metrics that only look
+    at the two texts.
     """
-    try:
-        return {name: score(metric, output, expected) for name, metric in metrics.items()}, None
-    except Exception as exc:  # noqa: BLE001 - a failing example must not stop the whole run
-        return {}, f"{type(exc).__name__}: {exc}"
+    scores, error, _ = score_example("", output, expected, metrics)
+    return scores, error
+
+
+def judge_details(metrics: Mapping[str, Metric]) -> dict[str, Any] | None:
+    """What the report says about the judge among ``metrics``, or ``None`` without one."""
+    for metric in metrics.values():
+        if isinstance(metric, Judge):
+            return metric.describe()
+    return None
 
 
 def _generate(model: Model, prompt: str) -> Generation:
@@ -292,12 +337,15 @@ def evaluate_example(
     generation = Generation(text="")
     scores: dict[str, float] = {}
     error: str | None = None
+    verdict: dict[str, Any] | None = None
     try:
         generation = _generate(model, example.input)
     except Exception as exc:  # noqa: BLE001 - a failing example must not stop the whole run
         error = f"{type(exc).__name__}: {exc}"
     else:
-        scores, error = score_output(generation.text, example.expected, metrics)
+        scores, error, verdict = score_example(
+            example.input, generation.text, example.expected, metrics
+        )
     return ExampleResult(
         id=example.id,
         input=example.input,
@@ -311,6 +359,7 @@ def evaluate_example(
         stop_reason=generation.stop_reason,
         input_tokens=generation.input_tokens,
         output_tokens=generation.output_tokens,
+        judge=verdict,
     )
 
 
@@ -319,12 +368,12 @@ def generation_failed(result: ExampleResult) -> bool:
 
     A result with an error and an output failed in *scoring*: a metric raised,
     for example ``regex_match`` at its time limit. So did one whose error is a
-    ``MetricError``, even if the output is empty.
+    ``MetricError`` or the judge's ``JudgeError``, even if the output is empty.
     """
     return (
         result.error is not None
         and not result.output
-        and not result.error.startswith("MetricError")
+        and not result.error.startswith(("MetricError", "JudgeError"))
     )
 
 
@@ -339,11 +388,12 @@ def rescore_result(
     """
     expected = result.expected if example is None else example.expected
     metadata = result.metadata if example is None else dict(example.metadata)
+    verdict: dict[str, Any] | None = None
     if generation_failed(result):
         scores: dict[str, float] = {}
         error = result.error
     else:
-        scores, error = score_output(result.output, expected, metrics)
+        scores, error, verdict = score_example(result.input, result.output, expected, metrics)
     return ExampleResult(
         id=result.id,
         input=result.input,
@@ -357,6 +407,7 @@ def rescore_result(
         stop_reason=result.stop_reason,
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
+        judge=verdict,
     )
 
 
@@ -432,6 +483,7 @@ def summarise(
     group_by: str | None = None,
     resumed: int = 0,
     rescored_from: str | None = None,
+    judge: dict[str, Any] | None = None,
 ) -> RunResult:
     """Build a :class:`RunResult`, computing means, intervals and group means."""
     names = tuple(metric_names)
@@ -449,6 +501,7 @@ def summarise(
         groups=group_scores(results, names, group_by) if group_by else {},
         resumed=resumed,
         rescored_from=rescored_from,
+        judge=judge,
     )
 
 
@@ -552,4 +605,5 @@ def run_eval(
         seed=seed,
         group_by=group_by,
         resumed=len(reused),
+        judge=judge_details(metrics),
     )

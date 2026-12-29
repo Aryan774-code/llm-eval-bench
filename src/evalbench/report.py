@@ -122,6 +122,44 @@ def _group_section(run: RunResult) -> list[str]:
     ]
 
 
+def _judge_section(run: RunResult) -> list[str]:
+    judge = run.judge
+    if not judge:
+        return []
+    usage = judge.get("usage") or {}
+    budget = judge.get("budget")
+    scale = judge.get("scale") or {}
+    budget_note = "no budget" if budget is None else f"budget {budget}"
+    rubric = (
+        f"- Rubric version: {judge.get('rubric_version')} "
+        f"(SHA-256 `{str(judge.get('rubric_sha256'))[:16]}`; the text is in `report.json`)"
+    )
+    requests = (
+        f"- Requests sent: {judge.get('calls')} ({budget_note}); "
+        f"verdicts from the cache: {judge.get('cache_hits')}; "
+        f"examples without a verdict: {judge.get('failures')}"
+    )
+    tokens = (
+        f"- Judge token usage: {usage.get('input_tokens', 0)} input, "
+        f"{usage.get('output_tokens', 0)} output"
+    )
+    return [
+        "",
+        "## Judge",
+        "",
+        "The `llm_judge` scores were given by a model. **They are not repeatable:** the same",
+        "outputs can get other scores in another run, with another judge model or after the",
+        "prompt or rubric changes. Verdicts that were cached are reused as they are.",
+        "",
+        f"- Judge model: `{_one_line(str(judge.get('model')))}`",
+        f"- Prompt version: {judge.get('prompt_version')}",
+        rubric,
+        f"- Scale: {scale.get('min')} to {scale.get('max')}, reported as 0 to 1",
+        requests,
+        tokens,
+    ]
+
+
 def render_markdown(run: RunResult) -> str:
     """Render a full Markdown report: run details, aggregates and every example."""
     lines = [
@@ -136,6 +174,7 @@ def render_markdown(run: RunResult) -> str:
         render_summary_table(run),
         *_interval_note(run),
         *_group_section(run),
+        *_judge_section(run),
         "",
         "## Per-example results",
         "",

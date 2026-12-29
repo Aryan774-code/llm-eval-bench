@@ -18,6 +18,7 @@ from evalbench.runner import (
     ExampleResult,
     RunResult,
     finite_number,
+    judge_details,
     rescore_result,
     summarise,
 )
@@ -105,4 +106,5 @@ def rescore_report(
         seed=seed,
         group_by=group_by,
         rescored_from=_text(data.get("evalbench_version"), "before 0.2.0"),
+        judge=judge_details(metrics),
     )

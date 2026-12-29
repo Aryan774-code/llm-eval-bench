@@ -148,7 +148,7 @@ def test_rouge_l_empty_cases():
 # --- registry and multi-reference scoring -----------------------------------
 
 
-@pytest.mark.parametrize("name", sorted(METRICS))
+@pytest.mark.parametrize("name", sorted(set(METRICS) - {"llm_judge"}))
 def test_every_metric_stays_within_zero_and_one(name: str):
     for prediction, reference in [("a b c", "a b"), ("", "a"), ("same", "same"), ("x", "y")]:
         assert 0.0 <= METRICS[name](prediction, reference) <= 1.0

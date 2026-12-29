@@ -1,0 +1,2 @@
+{"id": "widget-order", "input": "What does the widget order come to?", "expected": "239.88", "kind": "arithmetic"}
+{"id": "widget-count", "input": "How many widgets were ordered?", "expected": "12", "kind": "lookup"}

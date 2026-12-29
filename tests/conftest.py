@@ -1,4 +1,4 @@
-"""Shared test set-up: the hypothesis profiles.
+"""Shared test set-up: the hypothesis profiles, and stand-ins for other programs.
 
 ``ci`` is used when the ``CI`` environment variable is set, as it is on GitHub
 Actions: the examples are derived from the test itself, not from a random
@@ -10,7 +10,12 @@ Choose one by hand with ``HYPOTHESIS_PROFILE=ci pytest``.
 from __future__ import annotations
 
 import os
+import stat
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
 
+import pytest
 from hypothesis import HealthCheck, settings
 
 settings.register_profile(
@@ -26,3 +31,54 @@ settings.register_profile("hunt", deadline=None, max_examples=3000)
 settings.load_profile(
     os.environ.get("HYPOTHESIS_PROFILE") or ("ci" if os.environ.get("CI") else "dev")
 )
+
+
+# --- stand-ins for other programs and for the Messages API --------------------
+
+_PROXY_VARIABLES = (
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
+)
+
+
+@pytest.fixture
+def fake_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str], Path]:
+    """Install a fake executable, written in Python, on ``PATH`` under a given name.
+
+    Returns a function ``(name, python_source) -> path``. On Windows the
+    program is a ``.cmd`` file that starts the script, elsewhere a script with
+    a ``#!`` line; either way it is found by name like an installed tool.
+    """
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+
+    def install(name: str, source: str) -> Path:
+        script = bin_dir / f"{name}_fake.py"
+        script.write_text(source, encoding="utf-8")
+        if os.name == "nt":
+            program = bin_dir / f"{name}.cmd"
+            program.write_text(
+                f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8"
+            )
+        else:
+            program = bin_dir / name
+            program.write_text(
+                f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8"
+            )
+            program.chmod(program.stat().st_mode | stat.S_IXUSR)
+        return program
+
+    return install
+
+
+@pytest.fixture
+def local_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Settings for tests that talk to the local stub API through the real SDK."""
+    for name in _PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("EVALBENCH_JUDGE_MODEL", raising=False)
+    monkeypatch.delenv("EVALBENCH_MODEL", raising=False)
+    yield

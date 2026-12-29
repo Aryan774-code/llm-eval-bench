@@ -18,8 +18,9 @@ htmlcov/
 .env
 .env.*
 
-# Generated reports
+# Generated reports and the judge's verdict cache
 reports/
+.evalbench_cache/
 
 # Editors and OS
 .idea/

@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Aryan774-code" }]
-keywords = ["llm", "evaluation", "metrics", "rouge", "benchmark", "cli"]
+keywords = ["llm", "evaluation", "metrics", "rouge", "benchmark", "cli", "llm-judge"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -25,7 +25,9 @@ dependencies = []
 
 [project.optional-dependencies]
 anthropic = ["anthropic>=0.40"]
-dev = ["pytest>=8", "pytest-cov>=5", "hypothesis>=6.100", "ruff>=0.6", "mypy>=1.11", "build>=1.2", "twine>=6.1"]
+# anthropic is here for the tests only: they run the real SDK against a stub
+# server on 127.0.0.1. The package itself still has no required dependency.
+dev = ["pytest>=8", "pytest-cov>=5", "hypothesis>=6.100", "ruff>=0.6", "mypy>=1.11", "build>=1.2", "twine>=6.1", "anthropic>=0.40"]
 
 [project.urls]
 Homepage = "https://github.com/Aryan774-code/llm-eval-bench"
@@ -43,7 +45,7 @@ version = { attr = "evalbench.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-evalbench = ["py.typed"]
+evalbench = ["py.typed", "data/*.jsonl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

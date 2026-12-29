@@ -12,7 +12,8 @@ Text metrics compare *normalised* text:
 * the commas of a grouped number are removed, so "1,000" equals "1000";
 * a fraction typed as one character equals the typed-out one: "½" and "1/2";
 * punctuation is removed and whitespace collapsed, except the decimal point of
-  a number: "3.14" stays one token, and ".5" is read as "0.5";
+  a number: "3.14" stays one token, and ".5" is read as "0.5". The backtick of
+  Markdown code counts as punctuation;
 * the English articles "a", "an" and "the" are removed, but only where they are
   used as articles: in front of another word.
 
@@ -112,11 +113,20 @@ def _fold(text: str, *, articles: bool = False) -> str:
     return _LEADING_POINT_RE.sub("0.", text)
 
 
+def _is_punctuation(char: str) -> bool:
+    """True for Unicode punctuation and for the backtick.
+
+    The backtick is a symbol to Unicode, but in model output it is Markdown
+    that marks code, as in "run `make test`", and carries no meaning of its own.
+    """
+    return char == "`" or unicodedata.category(char).startswith("P")
+
+
 def _strip_punctuation(text: str) -> str:
     """Replace punctuation by spaces, keeping the decimal point of a number."""
     decimal_points = {match.start(1) for match in _DECIMAL_POINT_RE.finditer(text)}
     return "".join(
-        " " if unicodedata.category(char).startswith("P") and place not in decimal_points else char
+        " " if _is_punctuation(char) and place not in decimal_points else char
         for place, char in enumerate(text)
     )
 
@@ -141,7 +151,7 @@ def _tokens_with_articles(text: str) -> list[str]:
 def _tokens_with_punctuation(text: str) -> list[str]:
     """Split into words, with every punctuation character as its own token."""
     return "".join(
-        f" {char} " if unicodedata.category(char).startswith("P") else char for char in _fold(text)
+        f" {char} " if _is_punctuation(char) else char for char in _fold(text)
     ).split()
 
 
@@ -420,26 +430,56 @@ def rouge_l(prediction: str, reference: str) -> float:
     return _f_measure(lcs_length(predicted, expected), len(predicted), len(expected))
 
 
+def llm_judge(prediction: str, reference: str) -> float:
+    """Placeholder for the ``llm_judge`` metric, which needs a configured judge.
+
+    The metric itself is an :class:`evalbench.judge.Judge` object. Pass one to
+    :func:`resolve_metrics` and it takes this function's place.
+
+    Raises:
+        MetricError: always.
+    """
+    raise MetricError(
+        "llm_judge needs a judge: pass judge=... to resolve_metrics (see evalbench.judge)"
+    )
+
+
+#: The metric that is computed by a model, not by a function of the two texts.
+JUDGE_METRIC = "llm_judge"
+
 METRICS: dict[str, Metric] = {
     "exact_match": exact_match,
     "token_f1": token_f1,
     "rouge_l": rouge_l,
     "regex_match": regex_match,
     "contains": contains,
+    JUDGE_METRIC: llm_judge,
 }
 
 
-def resolve_metrics(names: Sequence[str]) -> dict[str, Metric]:
+def resolve_metrics(names: Sequence[str], judge: Metric | None = None) -> dict[str, Metric]:
     """Look up metric functions by name, preserving order and dropping repeats.
 
+    ``judge`` is the :class:`evalbench.judge.Judge` that stands for the name
+    ``llm_judge``. Without one, that name is an error.
+
     Raises:
-        MetricError: if no names are given or a name is not registered.
+        MetricError: if no names are given, a name is not registered, or
+            ``llm_judge`` is named and no judge is given.
     """
     resolved: dict[str, Metric] = {}
     for name in names:
         if name not in METRICS:
             known = ", ".join(sorted(METRICS))
             raise MetricError(f"unknown metric '{name}' (available: {known})")
+        if name == JUDGE_METRIC:
+            if judge is None:
+                raise MetricError(
+                    "the llm_judge metric needs a judge; on the command line it is set up "
+                    "from the --judge-... options, in Python pass judge=Judge(...)"
+                )
+            resolved[name] = judge
+            continue
         resolved[name] = METRICS[name]
     if not resolved:
         raise MetricError("at least one metric is required")

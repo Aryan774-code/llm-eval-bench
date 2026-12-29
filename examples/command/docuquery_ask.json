@@ -1,0 +1,7 @@
+{
+  "name": "docuquery-ask",
+  "argv": ["docuquery", "ask", "--index", ".docuquery/index.json", "--top-k", "4", "--json", "--", "{input}"],
+  "input": "argument",
+  "timeout_seconds": 60,
+  "json_path": "answer"
+}

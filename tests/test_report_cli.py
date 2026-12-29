@@ -160,7 +160,7 @@ def test_cli_anthropic_without_key_fails_cleanly(
 def test_cli_lists_metrics(capsys: pytest.CaptureFixture[str]):
     assert main(["metrics"]) == 0
     assert capsys.readouterr().out.split() == [
-        "exact_match", "token_f1", "rouge_l", "regex_match", "contains",
+        "exact_match", "token_f1", "rouge_l", "regex_match", "contains", "llm_judge",
     ]
 
 

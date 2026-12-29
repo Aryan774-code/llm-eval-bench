@@ -1,0 +1,4 @@
+{"id": "logs-kept", "input": "How long are application logs stored?", "expected": "fourteen days", "topic": "operations"}
+{"id": "rollback-time", "input": "How long does a rollback take?", "expected": "four minutes", "topic": "deployment"}
+{"id": "rollback-command", "input": "Which command rolls back a release?", "expected": "harbor release rollback", "topic": "deployment"}
+{"id": "audit-logs", "input": "How long are audit logs kept?", "expected": "one year", "topic": "operations"}

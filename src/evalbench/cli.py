@@ -1,15 +1,17 @@
-"""Command line interface: ``evalbench run``, ``rescore``, ``compare`` and ``metrics``."""
+"""Command line interface: ``evalbench run``, ``rescore``, ``compare``, ``calibrate``, ``metrics``."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from evalbench import __version__
 from evalbench.bootstrap import DEFAULT_SEED
+from evalbench.calibration import calibrate, load_calibration, render_calibration
 from evalbench.compare import (
     ReportError,
     compare_reports,
@@ -18,8 +20,19 @@ from evalbench.compare import (
 )
 from evalbench.dataset import DatasetError, load_jsonl
 from evalbench.gate import ThresholdError, missed_thresholds, parse_thresholds
+from evalbench.judge import (
+    DEFAULT_CACHE_DIR,
+    DEFAULT_JUDGE_MODEL,
+    JUDGE_MODEL_ENV_VAR,
+    AnthropicJudgeBackend,
+    Judge,
+    JudgeError,
+    JudgePlan,
+    read_rubric,
+)
 from evalbench.metrics import (
     DEFAULT_REGEX_TIMEOUT,
+    JUDGE_METRIC,
     MAX_REGEX_TIMEOUT,
     METRICS,
     Metric,
@@ -27,7 +40,7 @@ from evalbench.metrics import (
     resolve_metrics,
     set_regex_timeout,
 )
-from evalbench.models import DEFAULT_MAX_TOKENS, ModelError, build_model
+from evalbench.models import BASE_URL_ENV_VAR, DEFAULT_MAX_TOKENS, ModelError, build_model
 from evalbench.partial import (
     RESULTS_FILE,
     PartialResultsError,
@@ -36,8 +49,15 @@ from evalbench.partial import (
     run_settings,
 )
 from evalbench.report import REPORT_FILES, OutputError, check_output_dir, write_reports
-from evalbench.rescore import read_report, rescore_report
-from evalbench.runner import ExampleResult, RunResult, run_eval, validate_examples
+from evalbench.rescore import load_run, read_report, rescore_report
+from evalbench.runner import (
+    SCHEMA_VERSION,
+    ExampleResult,
+    RunResult,
+    generation_failed,
+    run_eval,
+    validate_examples,
+)
 
 DEFAULT_METRICS = "exact_match,token_f1"
 
@@ -85,6 +105,71 @@ def _add_scoring_options(command: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_judge_options(command: argparse.ArgumentParser, *, always: bool = False) -> None:
+    """Options of the ``llm_judge`` metric, shared by ``run``, ``rescore`` and ``calibrate``."""
+    only = "" if always else " (llm_judge metric only)"
+    command.add_argument(
+        "--judge-model",
+        default=None,
+        metavar="MODEL",
+        help=(
+            f"model id of the judge{only}; default: the {JUDGE_MODEL_ENV_VAR} environment "
+            f"variable, then {DEFAULT_JUDGE_MODEL}"
+        ),
+    )
+    command.add_argument(
+        "--judge-rubric",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help=f"text file with a rubric to use instead of the built-in one{only}",
+    )
+    command.add_argument(
+        "--judge-cache",
+        type=Path,
+        default=DEFAULT_CACHE_DIR,
+        metavar="DIR",
+        help=(
+            "folder where verdicts are kept, so the same answer is never judged twice "
+            f"(default: {DEFAULT_CACHE_DIR.as_posix()})"
+        ),
+    )
+    command.add_argument(
+        "--judge-budget",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "send at most N requests to the judge; examples that are left get an error "
+            "instead of a score (default: no limit)"
+        ),
+    )
+    command.add_argument(
+        "--judge-dry-run",
+        action="store_true",
+        help="print how many judge requests would be sent, send nothing and exit",
+    )
+    _add_base_url_option(command, "the judge" if always else "the anthropic model and the judge")
+
+
+def _add_base_url_option(command: argparse.ArgumentParser, used_by: str) -> None:
+    command.add_argument(
+        "--base-url",
+        default=None,
+        metavar="URL",
+        help=(
+            f"address of the Messages API for {used_by}, for example a local gateway "
+            f"(default: the {BASE_URL_ENV_VAR} environment variable, then the SDK's default)"
+        ),
+    )
+
+
+_JSON_HELP = (
+    "print one JSON object on stdout and nothing else there; messages still go to stderr "
+    "(see docs/integration.md)"
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Create the argument parser for the ``evalbench`` command."""
     parser = argparse.ArgumentParser(
@@ -99,7 +184,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_cmd.add_argument(
         "--model",
         required=True,
-        help="echo, rule:<rules.json>, anthropic or anthropic:<model id>",
+        help="echo, rule:<rules.json>, anthropic, anthropic:<model id> or command:<command.json>",
     )
     run_cmd.add_argument(
         "--metrics",
@@ -145,7 +230,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="print one line per finished example on stderr (default: only on a terminal)",
     )
+    run_cmd.add_argument("--json", action="store_true", help=_JSON_HELP)
     _add_scoring_options(run_cmd)
+    _add_judge_options(run_cmd)
 
     rescore_cmd = commands.add_parser(
         "rescore", help="score the outputs in a report.json again, without calling a model"
@@ -162,7 +249,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="folder for the new report.json and report.md (default: 'rescored' beside the report)",
     )
+    rescore_cmd.add_argument("--json", action="store_true", help=_JSON_HELP)
     _add_scoring_options(rescore_cmd)
+    _add_judge_options(rescore_cmd)
 
     compare_cmd = commands.add_parser(
         "compare", help="show what changed between two report.json files"
@@ -173,7 +262,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="print JSON instead of Markdown text"
     )
 
-    commands.add_parser("metrics", help="list the available metrics")
+    calibrate_cmd = commands.add_parser(
+        "calibrate",
+        help="run the llm_judge metric over hand-scored answers and report how well it agrees",
+    )
+    calibrate_cmd.add_argument(
+        "--dataset",
+        type=Path,
+        default=None,
+        help="a calibration set of your own (default: the set that ships with evalbench)",
+    )
+    calibrate_cmd.add_argument("--json", action="store_true", help=_JSON_HELP)
+    _add_judge_options(calibrate_cmd, always=True)
+
+    metrics_cmd = commands.add_parser("metrics", help="list the available metrics")
+    metrics_cmd.add_argument("--json", action="store_true", help=_JSON_HELP)
     return parser
 
 
@@ -245,7 +348,75 @@ def _metric_names(text: str) -> list[str]:
     return [name.strip() for name in text.split(",") if name.strip()]
 
 
-def _finish(run: RunResult, out_dir: Path, thresholds: Mapping[str, float]) -> int:
+def _build_judge(args: argparse.Namespace, names: Sequence[str]) -> Judge | None:
+    """The judge for a command, or ``None`` if ``llm_judge`` is not among ``names``.
+
+    With ``--judge-dry-run`` the judge has no backend: it can read its cache
+    and count, and needs neither a key nor the SDK.
+
+    Raises:
+        JudgeError: if a judge option is unusable.
+    """
+    if JUDGE_METRIC not in names:
+        if args.judge_dry_run:
+            raise JudgeError(
+                f"--judge-dry-run counts the requests of the {JUDGE_METRIC} metric, "
+                "which is not among --metrics"
+            )
+        return None
+    if args.judge_budget is not None and args.judge_budget < 0:
+        raise JudgeError("--judge-budget must be 0 or a positive integer")
+    model = args.judge_model or os.environ.get(JUDGE_MODEL_ENV_VAR) or DEFAULT_JUDGE_MODEL
+    rubric = read_rubric(args.judge_rubric) if args.judge_rubric is not None else None
+    backend = (
+        None if args.judge_dry_run else AnthropicJudgeBackend(model, base_url=args.base_url)
+    )
+    return Judge(
+        backend, model=model, rubric=rubric, cache_dir=args.judge_cache, budget=args.judge_budget
+    )
+
+
+def _print_json(data: Mapping[str, object]) -> None:
+    # ASCII escapes keep the JSON intact on consoles that are not UTF-8.
+    print(json.dumps(data, indent=2))
+
+
+def _dry_run(plan: JudgePlan, judge: Judge, command: str, as_json: bool) -> int:
+    """Print the count of ``--judge-dry-run``. Nothing was sent."""
+    if as_json:
+        _print_json({
+            "schema_version": SCHEMA_VERSION,
+            "command": command,
+            "dry_run": True,
+            "judge_model": judge.model,
+            **plan.to_dict(),
+        })
+    else:
+        print(plan.describe())
+        print("dry run: nothing was sent")
+    return EXIT_OK
+
+
+def _announce(plan: JudgePlan, judge: Judge) -> None:
+    """Say on stderr what the judge is about to cost, before anything is sent."""
+    print(f"{plan.describe()} (model {judge.model})", file=sys.stderr)
+    if not plan.within_budget:
+        print(
+            f"warning: the judge budget of {plan.budget} may not cover this run; examples "
+            "left over get an error, not a score. Run again with a larger --judge-budget to "
+            "fill them in from the cache and new requests",
+            file=sys.stderr,
+        )
+
+
+def _finish(
+    run: RunResult,
+    out_dir: Path,
+    thresholds: Mapping[str, float],
+    *,
+    command: str = "run",
+    as_json: bool = False,
+) -> int:
     """Write the reports, print the summary and work out the exit code."""
     try:
         json_path, markdown_path = write_reports(run, out_dir)
@@ -253,16 +424,45 @@ def _finish(run: RunResult, out_dir: Path, thresholds: Mapping[str, float]) -> i
         print(f"error: cannot write the report in {out_dir} ({exc})", file=sys.stderr)
         return EXIT_BAD_INPUT
 
-    print(format_summary(run))
-    if run.group_by:
+    missed = missed_thresholds(run.aggregate, thresholds)
+    if missed:
+        code = EXIT_BELOW_THRESHOLD
+    else:
+        code = EXIT_EXAMPLE_ERRORS if run.errors else EXIT_OK
+    if as_json:
+        _print_json({
+            **run.to_dict(),
+            "command": command,
+            "exit_code": code,
+            "report_files": {"json": json_path.as_posix(), "markdown": markdown_path.as_posix()},
+            "thresholds": [
+                {
+                    "metric": name,
+                    "minimum": minimum,
+                    "value": run.aggregate[name],
+                    "passed": name not in missed,
+                }
+                for name, minimum in thresholds.items()
+            ],
+        })
+    else:
+        print(format_summary(run))
+        if run.group_by:
+            print()
+            print(format_groups(run))
         print()
-        print(format_groups(run))
-    print()
-    print(f"Wrote {json_path.as_posix()}")
-    print(f"Wrote {markdown_path.as_posix()}")
-    if thresholds:
-        print()
-        print(format_thresholds(run, thresholds))
+        print(f"Wrote {json_path.as_posix()}")
+        print(f"Wrote {markdown_path.as_posix()}")
+        if thresholds:
+            print()
+            print(format_thresholds(run, thresholds))
+    if run.judge:
+        print(
+            f"judge: {run.judge['calls']} requests sent, {run.judge['cache_hits']} verdicts "
+            f"from the cache, {run.judge['failures']} examples without a verdict; "
+            "judged scores are not repeatable",
+            file=sys.stderr,
+        )
     if run.truncated:
         print(
             f"warning: {run.truncated} of {run.total} outputs were cut off at the token limit; "
@@ -276,9 +476,7 @@ def _finish(run: RunResult, out_dir: Path, thresholds: Mapping[str, float]) -> i
             f"{usage['output_tokens']} output tokens",
             file=sys.stderr,
         )
-    if missed_thresholds(run.aggregate, thresholds):
-        return EXIT_BELOW_THRESHOLD
-    return EXIT_EXAMPLE_ERRORS if run.errors else EXIT_OK
+    return code
 
 
 def _set_regex_timeout(seconds: float) -> bool:
@@ -309,14 +507,23 @@ def _run(args: argparse.Namespace) -> int:
         return EXIT_BAD_INPUT
     results_path = args.out_dir / RESULTS_FILE
     try:
-        metrics = resolve_metrics(_metric_names(args.metrics))
+        names = _metric_names(args.metrics)
+        judge = _build_judge(args, names)
+        metrics = resolve_metrics(names, judge)
         thresholds = parse_thresholds(args.fail_under, list(metrics))
         examples = load_jsonl(args.dataset, limit=args.limit)
         validate_examples(examples, list(metrics), args.dataset.name)
+        if judge is not None and args.judge_dry_run:
+            # The answers do not exist yet, so every example counts as one request.
+            return _dry_run(judge.plan([], unknown=len(examples)), judge, "run", args.json)
         # Before the model is built or called, so a bad path does not waste paid requests.
         check_output_dir(args.out_dir, (*REPORT_FILES, RESULTS_FILE))
-        model = build_model(args.model, system=args.system, max_tokens=args.max_tokens)
-        settings = run_settings(model.name, args.system, args.max_tokens)
+        model = build_model(
+            args.model, system=args.system, max_tokens=args.max_tokens, base_url=args.base_url
+        )
+        settings = run_settings(
+            model.name, args.system, args.max_tokens, getattr(model, "fingerprint", None)
+        )
         earlier = load_partial(results_path, settings) if args.resume else {}
     except FileNotFoundError:
         print(f"error: dataset not found: {args.dataset}", file=sys.stderr)
@@ -344,6 +551,14 @@ def _run(args: argparse.Namespace) -> int:
     )
     show_progress = sys.stderr.isatty() if args.progress is None else args.progress
     finished = len(completed)
+    if judge is not None:
+        _announce(
+            judge.plan(
+                [(result.input, result.output, result.expected) for result in completed.values()],
+                unknown=len(examples) - len(completed),
+            ),
+            judge,
+        )
     if args.resume and show_progress:
         print(
             f"resuming: {finished} of {len(examples)} examples already done", file=sys.stderr
@@ -388,7 +603,7 @@ def _run(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"error: cannot write {results_path.as_posix()} ({exc})", file=sys.stderr)
         return EXIT_BAD_INPUT
-    return _finish(run, args.out_dir, thresholds)
+    return _finish(run, args.out_dir, thresholds, command="run", as_json=args.json)
 
 
 def _rescore(args: argparse.Namespace) -> int:
@@ -401,19 +616,30 @@ def _rescore(args: argparse.Namespace) -> int:
             if args.metrics is not None
             else list(read_report(args.report)["metrics"])
         )
-        metrics: dict[str, Metric] = resolve_metrics(names)
+        judge = _build_judge(args, names)
+        metrics: dict[str, Metric] = resolve_metrics(names, judge)
         thresholds = parse_thresholds(args.fail_under, list(metrics))
+        if judge is not None:
+            plan = judge.plan([
+                (result.input, result.output, result.expected)
+                for result in load_run(args.report)[1]
+                if not generation_failed(result)
+            ])
+            if args.judge_dry_run:
+                return _dry_run(plan, judge, "rescore", args.json)
         if (out_dir / "report.json").resolve() == args.report.resolve():
             raise OutputError(
                 "--out-dir is the folder of the report being rescored; "
                 "choose another folder so the original is kept"
             )
         check_output_dir(out_dir)
+        if judge is not None:
+            _announce(plan, judge)
         run = rescore_report(args.report, metrics, seed=args.seed, group_by=args.group_by)
     except (ReportError, MetricError, ThresholdError, OutputError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_BAD_INPUT
-    return _finish(run, out_dir, thresholds)
+    return _finish(run, out_dir, thresholds, command="rescore", as_json=args.json)
 
 
 def _compare(args: argparse.Namespace) -> int:
@@ -423,19 +649,53 @@ def _compare(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_BAD_INPUT
     if args.json:
-        # ASCII escapes keep the JSON intact on consoles that are not UTF-8.
-        print(json.dumps(comparison.to_dict(), indent=2))
+        _print_json(comparison.to_dict())
     else:
         print(render_comparison(comparison))
+    return EXIT_OK
+
+
+def _calibrate(args: argparse.Namespace) -> int:
+    try:
+        name, items = load_calibration(args.dataset)
+        judge = _build_judge(args, [JUDGE_METRIC])
+    except (DatasetError, MetricError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    assert judge is not None
+    plan = judge.plan([(item.input, item.answer, item.expected) for item in items])
+    if args.judge_dry_run:
+        return _dry_run(plan, judge, "calibrate", args.json)
+    _announce(plan, judge)
+    result = calibrate(items, judge, dataset=name)
+    if args.json:
+        _print_json({**result.to_dict(), "exit_code": int(bool(result.errors))})
+    else:
+        print(render_calibration(result))
+    return EXIT_EXAMPLE_ERRORS if result.errors else EXIT_OK
+
+
+def _metrics(args: argparse.Namespace) -> int:
+    if args.json:
+        _print_json({
+            "schema_version": SCHEMA_VERSION,
+            "command": "metrics",
+            "metrics": [
+                {"name": name, "needs_judge": name == JUDGE_METRIC} for name in METRICS
+            ],
+        })
+    else:
+        print("\n".join(METRICS))
     return EXIT_OK
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the ``evalbench`` console script. Returns the exit code.
 
-    Exit codes: 0 for a clean run, 1 if any example errored, 2 for bad input,
-    3 if a ``--fail-under`` threshold was missed (whether or not examples
-    errored), 130 if a run was interrupted. ``compare`` returns 0 or 2.
+    Exit codes: 0 for a clean run, 1 if any example errored (a partial
+    result), 2 for bad usage or bad input, 3 if a ``--fail-under`` threshold
+    was missed (whether or not examples errored), 130 if a run was
+    interrupted. ``compare`` returns 0 or 2, ``calibrate`` 0, 1 or 2.
     """
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -443,10 +703,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             reconfigure(errors="replace")
     args = build_parser().parse_args(argv)
     if args.command == "metrics":
-        print("\n".join(METRICS))
-        return EXIT_OK
+        return _metrics(args)
     if args.command == "compare":
         return _compare(args)
+    if args.command == "calibrate":
+        return _calibrate(args)
     if args.command == "rescore":
         return _rescore(args)
     return _run(args)

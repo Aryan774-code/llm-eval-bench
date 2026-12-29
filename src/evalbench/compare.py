@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from evalbench.report import table_cell
-from evalbench.runner import finite_number
+from evalbench.runner import SCHEMA_VERSION, finite_number
 
 # Smaller score differences than this are floating point noise.
 TOLERANCE = 1e-9
@@ -167,6 +167,11 @@ class Comparison:
                 "be a model change. Run 'evalbench rescore' on the older report to score "
                 "both the same way."
             )
+        if "llm_judge" in self.metrics:
+            notes.append(
+                "llm_judge scores are given by a model and are not repeatable. A difference "
+                "in them can come from the judge and not from the outputs."
+            )
         if not self.metrics:
             notes.append("The reports have no metric in common, so no scores were compared.")
         for side, names in (("old", self.metrics_only_in_old), ("new", self.metrics_only_in_new)):
@@ -184,6 +189,8 @@ class Comparison:
     def to_dict(self) -> dict[str, Any]:
         """Serialise the comparison to a JSON-compatible dict."""
         data: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "command": "compare",
             "old": self.old.to_dict(),
             "new": self.new.to_dict(),
             "warnings": self.warnings(),
