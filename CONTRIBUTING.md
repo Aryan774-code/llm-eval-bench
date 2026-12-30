@@ -70,6 +70,7 @@ between words.
 ## Releases
 
 The version lives in `src/evalbench/__init__.py`. A release is a tag `vX.Y.Z`
-on `main` that equals that version; the release workflow builds the wheel and
+on `main` that equals that version; the release workflow runs the whole
+test workflow on the tag, stops if anything fails, and then builds the wheel and
 the source archive and attaches them to a GitHub Release with the matching
 changelog section. The project is not published on PyPI.

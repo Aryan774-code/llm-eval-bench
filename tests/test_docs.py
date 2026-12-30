@@ -242,3 +242,12 @@ def test_the_release_workflow_checks_the_tag_and_only_it_may_write():
     tests = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     assert "contents: write" not in tests
     assert "pytest-github-actions-annotate-failures" in tests
+
+
+def test_a_release_waits_for_the_tests():
+    workflows = ROOT / ".github" / "workflows"
+    release = (workflows / "release.yml").read_text(encoding="utf-8")
+    tests = (workflows / "tests.yml").read_text(encoding="utf-8")
+    assert "  workflow_call:" in tests
+    assert "  tests:\n    uses: ./.github/workflows/tests.yml\n" in release
+    assert "  release:\n    needs: tests " in release
