@@ -208,6 +208,11 @@ NORMALISATION_PAIRS: list[tuple[str, str, bool]] = [
     ("U.S.A.", "USA", True),  # see KNOWN_DISAGREEMENTS
     ("1 000", "1000", True),  # see KNOWN_DISAGREEMENTS
     ("\u00bd", "1/2", True),  # the fraction as one character; missed until 0.3.0
+    ("$-5", "-$5", True),  # the sign of an amount; missed until 0.6.0
+    ("$3-$5", "$3 - $5", True),  # a range, not a sign
+    ("1,000, 2,000", "1000, 2000", True),  # a comma after a number; missed until 0.6.0
+    ("The\nLouvre", "Louvre", True),  # an article before a line break
+    ("don\u2019t", "don't", True),
     # --- should not match ---------------------------------------------------
     ("Paris", "London", False),
     ("Tokyo", "Tokio", False),
@@ -241,6 +246,10 @@ NORMALISATION_PAIRS: list[tuple[str, str, bool]] = [
     ("3.14", "3 14", False),  # matched until 0.3.0
     (".5", "5", False),  # matched until 0.3.0
     ("A is correct", "is correct", False),  # see KNOWN_DISAGREEMENTS
+    ("-$5", "$5", False),  # matched until 0.6.0
+    ("A\nIt rained.", "It rained.", False),  # a label on its own line; matched until 0.6.0
+    ("I'd", "I, D", False),  # a contraction is not two words; matched until 0.6.0
+    ("1,000, 2,000", "1, 2", False),
     ("C++", "C", False),  # "+" is a symbol, not punctuation, and is kept
 ]
 
@@ -260,3 +269,12 @@ KNOWN_DISAGREEMENTS: dict[tuple[str, str], str] = {
 # They were bugs and are fixed in 0.3.0: a decimal point is kept, and the
 # fraction slash inside a character such as "\u00bd" is read as "/".
 FIXED_IN_0_3_0: list[tuple[str, str]] = [("3.14", "3 14"), (".5", "5"), ("\u00bd", "1/2")]
+
+# Added with 0.6.0 for bugs found in other ways; all earlier rules got them wrong.
+FIXED_IN_0_6_0: list[tuple[str, str]] = [
+    ("$-5", "-$5"),
+    ("1,000, 2,000", "1000, 2000"),
+    ("-$5", "$5"),
+    ("A\nIt rained.", "It rained."),
+    ("I'd", "I, D"),
+]

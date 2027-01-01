@@ -270,3 +270,120 @@ def test_long_runs_of_emphasis_are_fast() -> None:
     started = time.perf_counter()
     normalize("*" * 200_000 + " " + "_a" * 50_000 + "-a" * 50_000)
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", " \n\n", "\u2028"])
+@pytest.mark.parametrize("before", ["", "Answer: ", "Option:", "**Choice:** ", "I am sure.\n"])
+def test_a_capital_a_at_the_end_of_a_line_is_a_label(before: str, line_break: str) -> None:
+    output = f"{before}A{line_break}Paris is the capital of France."
+    assert contains(output, "A") == 1.0
+    assert contains(output, "B") == 0.0
+    assert exact_match(output, f"{before}{line_break}Paris is the capital of France.") == 0.0
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        ("A dog barks", "dog barks"),
+        ("Note: A dog barks", "note dog barks"),
+        ("It is late.\nA dog barks", "It is late. Dog barks"),
+        ("The\nEiffel Tower", "Eiffel Tower"),
+        ("It is a\ndog", "it is dog"),
+    ],
+)
+def test_an_article_is_still_removed_around_a_line_break(prediction: str, reference: str) -> None:
+    assert exact_match(prediction, reference) == 1.0
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+@pytest.mark.parametrize(
+    ("text", "ending"),
+    [
+        ("I'd pick B", "D"),
+        ("I don't know", "T"),
+        ("I'M SURE", "M"),
+        ("They're here", "re"),
+        ("I've seen it", "ve"),
+        ("we'll see", "ll"),
+        ("You shouldn't've", "ve"),
+    ],
+)
+def test_a_contraction_is_one_word(text: str, ending: str, apostrophe: str) -> None:
+    typed = text.replace("'", apostrophe)
+    assert contains(typed, ending) == 0.0
+    assert exact_match(typed, text) == 1.0
+    assert contains(f"Well, {typed}.", text) == 1.0
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_other_apostrophes_still_split(apostrophe: str) -> None:
+    assert contains(f"Paris{apostrophe}s mayor", "Paris") == 1.0
+    assert contains(f"the players{apostrophe} bus", "players") == 1.0
+    assert contains(f"It is {apostrophe}D{apostrophe}", "D") == 1.0
+    assert exact_match(f"Pat O{apostrophe}Reilly", "Pat O Reilly") == 1.0
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        ("12,500, of whom 300 left", "12500"),
+        ("It rose to 1,000,000, then fell", "1,000,000"),
+        ("1,000, 2,000 and 3,000", "1000 2000 and 3000"),
+    ],
+)
+def test_a_comma_after_a_grouped_number_ends_it(prediction: str, reference: str) -> None:
+    assert contains(prediction, reference) == 1.0
+
+
+@pytest.mark.parametrize("text", ["about 1,000, or so", "about 12,500, or so"])
+def test_a_part_of_a_grouped_number_is_not_found_in_it(text: str) -> None:
+    for part in ("1", "12", "000", "500"):
+        assert contains(text, part) == 0.0
+
+
+def test_commas_between_other_digits_are_kept() -> None:
+    assert normalize("1,000,2") == "1 000 2"
+    assert normalize("1,0000") == "1 0000"
+
+
+@pytest.mark.parametrize("currency", ["$", "\u20ac", "\u00a3", "\u00a5", "\u20b9"])
+@pytest.mark.parametrize("dash", ["-", "\u2013", "\u2212"])
+def test_the_sign_of_an_amount_is_kept(currency: str, dash: str) -> None:
+    for amount in ("5", "5.50", ".5", "1,000"):
+        negative = f"{dash}{currency}{amount}"
+        assert exact_match(negative, f"{currency}{amount}") == 0.0
+        assert contains(f"a change of {negative} a day", f"{currency}{amount}") == 0.0
+        assert exact_match(negative, f"-{currency}{amount}") == 1.0
+        assert exact_match(f"{currency}{dash}{amount}", negative) == 1.0
+
+
+@pytest.mark.parametrize(
+    "text", ["$3-$5", "$3\u2013$5", "3\u20ac-\u20ac5", "- $5", "US-$5", "(loss)-$5"]
+)
+def test_a_dash_that_is_not_a_sign_stays_punctuation(text: str) -> None:
+    amount = text[-2:]
+    assert contains(text, amount) == 1.0
+    assert normalize(text) == normalize(text.replace("-", " ").replace("\u2013", " "))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A" + " " * 131_072 + "\nx",
+        "A" + "\n" * 131_072,
+        "A \n" * 43_691,
+        ": A\n" * 32_768,
+        "I'd " * 32_768,
+        "n't" * 43_691,
+        "'" * 131_072,
+        "1,000, " * 18_725,
+        "1" + ",000" * 32_768 + ",0",
+        "-$" * 65_536,
+        "$-5" * 43_691,
+    ],
+    ids=lambda text: repr(text[:8]),
+)
+def test_normalising_a_long_text_is_fast(text: str) -> None:
+    started = time.perf_counter()
+    normalize(text)
+    assert time.perf_counter() - started < 5

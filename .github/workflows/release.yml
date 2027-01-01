@@ -47,8 +47,20 @@ jobs:
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" dist/*
-          --title "llm-eval-bench $VERSION"
-          --notes-file release-notes.md
-          --verify-tag
+          TAG: ${{ github.ref_name }}
+        run: |
+          # A release published by hand keeps its title, notes and files; only the
+          # files it lacks are added. A draft does not count as published.
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft) && [ "$draft" = "false" ]; then
+            echo "::notice::release $TAG is already published"
+            attached=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            for file in dist/*; do
+              if grep -qxF -- "$(basename "$file")" <<< "$attached"; then
+                echo "$file is already attached"
+              else
+                gh release upload "$TAG" "$file"
+              fi
+            done
+          else
+            gh release create "$TAG" dist/* --title "llm-eval-bench $VERSION" --notes-file release-notes.md --verify-tag
+          fi

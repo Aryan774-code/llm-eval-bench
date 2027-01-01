@@ -487,6 +487,27 @@ def test_a_refusal_and_a_failed_request_are_errors_without_a_retry():
         AnthropicJudgeBackend("m", client=broken).complete("s", "u")
 
 
+def test_the_tokens_of_a_reply_without_a_verdict_are_counted():
+    replies = [
+        StubResponse("", "refusal"),  # not retried
+        StubResponse("", "max_tokens"),
+        StubResponse(verdict(4)),
+        StubResponse("no verdict here"),
+    ]
+    empty = StubResponse("")
+    empty.content = []
+    client = StubClient(*replies, empty)
+    judge = Judge(AnthropicJudgeBackend("m", client=client), model="m", cache_dir=None)
+    with pytest.raises(JudgeError, match="declined to grade"):
+        judge.grade("q1", "a", ["r"])
+    assert (judge.input_tokens, judge.output_tokens) == (40, 9)
+    assert judge.grade("q2", "a", ["r"]).score == 4
+    assert (judge.input_tokens, judge.output_tokens) == (120, 27)
+    with pytest.raises(JudgeError, match="has no text"):
+        judge.grade("q3", "a", ["r"])
+    assert (judge.input_tokens, judge.output_tokens) == (200, 45)
+
+
 def test_an_sdk_without_structured_output_gives_a_clear_error():
     class OldMessages:
         def create(self, *, model: str, max_tokens: int, system: str, messages: Any) -> Any:

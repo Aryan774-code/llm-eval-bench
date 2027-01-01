@@ -170,9 +170,10 @@ of those rows, and `-` for each score that is missing.
 
 ## The scores differ from an older report of the same outputs
 
-The scoring rules changed in 0.2.0, in 0.3.0, (backticks only) in 0.4.0 and in
-0.5.0 (articles next to Markdown emphasis or hyphens, and failed metrics); the
-[changelog](../CHANGELOG.md) lists how. `evalbench compare` prints a note when
+The scoring rules changed in 0.2.0, in 0.3.0, (backticks only) in 0.4.0, in
+0.5.0 (articles next to Markdown emphasis or hyphens, and failed metrics) and in
+0.6.0 (an "A" at the end of a line, contractions, a comma after a grouped number,
+negative amounts); the [changelog](../CHANGELOG.md) lists how. `evalbench compare` prints a note when
 two reports come from different versions. Run `evalbench rescore` on the older
 report and compare the result.
 

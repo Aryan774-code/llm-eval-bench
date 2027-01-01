@@ -127,7 +127,7 @@ Shows what changed between two `report.json` files.
 - An example is improved if a score rose and none fell, regressed in the
   reverse case, and mixed if both happened.
 - When the reports were written by different versions, a note says so: scoring
-  rules changed in 0.2.0, 0.3.0, 0.4.0 and 0.5.0 (see the [changelog](../CHANGELOG.md)).
+  rules changed in 0.2.0, 0.3.0, 0.4.0, 0.5.0 and 0.6.0 (see the [changelog](../CHANGELOG.md)).
   Run `rescore` on the older report first to score both the same way.
 - Reports written by 0.1.0 can be read.
 
@@ -229,7 +229,7 @@ The anthropic model needs `pip install -e ".[anthropic]"`. Every example is one
 billed request. Requests and token usage are printed to stderr at the end and
 stored in `report.json`, per example and in total. A reply that stops at
 `--max-tokens` is still scored, but marked `"truncated": true`, counted in both
-reports and warned about. A refusal is recorded as an error of that example.
+reports and warned about. A refusal is recorded as an error of that example, and its tokens are counted.
 There is no retry and no rate limiting. Requests go to `--base-url`, then to
 `ANTHROPIC_BASE_URL`, then to the SDK's default address, and the key is sent to
 that one address only.
@@ -314,11 +314,15 @@ has an `error` and stays in the denominator of the mean.
 - Invisible characters are removed: zero-width space, joiner and non-joiner,
   direction marks, word joiner, byte order mark and soft hyphen.
 - The commas of a grouped number are removed, so "1,000" equals "1000". Only
-  groups of exactly three digits count; "1,2" stays two numbers.
+  groups of exactly three digits count; "1,2" stays two numbers. A comma after
+  the number is punctuation: "1,000, 2,000" equals "1000, 2000".
 - A fraction typed as one character equals the typed-out one: "½" and "1/2".
 - Punctuation is replaced by a space and whitespace is collapsed. The backtick
   counts as punctuation, so the Markdown in "run `make test`" does not stick to
   the words.
+- A contraction with 'd, 'll, 'm, 're, 've or n't stays one word, whichever
+  apostrophe was typed. So `contains` does not find the answer "D" in "I'd pick B",
+  nor the "I". The possessive 's is split off: "Paris's" contains "Paris".
 - The articles "a", "an" and "the" are removed where they are used as articles,
   that is, in front of another word: "The Paris" equals "Paris". Markdown
   emphasis around the article or the word makes no difference, so "**The Paris**"
@@ -329,7 +333,9 @@ Four rules stop wrong answers from comparing equal:
 
 - The minus sign of a negative number is kept, so "-5" does not match "5". A
   hyphen, an en dash, an em dash and the Unicode minus sign all count, so "–5"
-  equals "-5".
+  equals "-5". The sign of an amount is kept too: "-$5" and "$-5" are equal and
+  do not match "$5". The dash in "$3-$5" is a range, and "- $5" with a space and
+  "($5)" are not read as negative.
 - The decimal point of a number is kept, so "3.14" is one token: it does not
   equal "3 14", it earns nothing against "3.15", and `contains` does not find
   "3" in it. ".5" is read as "0.5". A number with two points ("12.05.2024") is
@@ -337,8 +343,9 @@ Four rules stop wrong answers from comparing equal:
 - A letter that only looks like an article is kept. That covers an "a" at the
   end ("Vitamin A", "Plan A"), inside an abbreviation ("U.S.A." is not "U.S."),
   before a single letter ("A B" is not "B"), a capital "A" in the middle of a
-  sentence ("Plan A is best"), and a letter emphasised on its own ("**A** is
-  correct").
+  sentence ("Plan A is best"), a letter emphasised on its own ("**A** is
+  correct"), and a capital "A" at the end of a line, as in "Answer: A" above an
+  explanation. "A is correct" on one line still loses its "A".
 - A reference that consists only of articles or punctuation, such as the
   operator "%", is compared with them kept. Otherwise nothing of it would be
   left and an empty output would match.

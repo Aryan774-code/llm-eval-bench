@@ -2,7 +2,7 @@
 
 This page is the contract for programs that run `evalbench` or import it: the
 command lines, the JSON they print, the exit codes and the one Python function.
-What is written here does not change inside 0.4.x (see
+What is written here does not change inside 0.6.x (see
 [Stability](../README.md#stability)). The [reference](reference.md) describes
 everything else.
 
@@ -59,7 +59,7 @@ Real output of that command:
 ```json
 {
   "schema_version": 1,
-  "evalbench_version": "0.5.0",
+  "evalbench_version": "0.6.0",
   "model": "rule",
   "dataset": "examples/qa_sample.jsonl",
   "metrics": [
@@ -183,7 +183,7 @@ Real output of that command:
 | `truncated` | integer | Examples whose output was cut off at the token limit. |
 | `resumed` | integer | Results reused by `--resume`. |
 | `rescored_from` | string or null | For `rescore`: the version that wrote the original report. |
-| `usage` | object or null | `requests`, `input_tokens`, `output_tokens` summed over the examples; null if the model reports none. |
+| `usage` | object or null | `requests`, `input_tokens`, `output_tokens` summed over the examples, refused requests included; null if the model reports none. |
 | `aggregate` | object | Metric name to mean score, 0 to 1, rounded to 4 places. A score that is missing because of an error counts as 0. |
 | `confidence_intervals` | object or null | `method`, `confidence`, `resamples`, `seed`, and `intervals`: metric name to `{"low", "high"}`, or to null with a single example. |
 | `group_by` | string or null | `--group-by`. |
@@ -208,7 +208,7 @@ Each item of `results`:
 | `error` | string or null | `<ErrorType>: <message>` if the model or a metric failed. Several failed metrics are separated by `; `. |
 | `truncated` | boolean | True if the output was cut off at the token limit. |
 | `stop_reason` | string or null | The model's stop reason, if it reports one. |
-| `usage` | object or null | `input_tokens` and `output_tokens` of this example. |
+| `usage` | object or null | `input_tokens` and `output_tokens` of this example, also if the model refused. |
 | `metadata` | object | The extra fields of the dataset line. |
 | `judge` | object or null | The `llm_judge` verdict: `score` (1 to 5), `reasoning`, `cached`. |
 
@@ -239,7 +239,7 @@ Real output:
   "schema_version": 1,
   "command": "compare",
   "old": {
-    "evalbench_version": "0.5.0",
+    "evalbench_version": "0.6.0",
     "model": "echo",
     "dataset": "examples/qa_sample.jsonl",
     "metrics": [
@@ -250,7 +250,7 @@ Real output:
     "errors": 0
   },
   "new": {
-    "evalbench_version": "0.5.0",
+    "evalbench_version": "0.6.0",
     "model": "rule",
     "dataset": "examples/qa_sample.jsonl",
     "metrics": [
@@ -439,7 +439,7 @@ result a verdict:
 | `cache_hits` | integer | Verdicts taken from the cache, without a request. |
 | `failures` | integer | Examples that got no verdict. Each is an errored example. |
 | `budget` | integer or null | `--judge-budget`. |
-| `usage` | object | `input_tokens` and `output_tokens` of the judge's requests. |
+| `usage` | object | `input_tokens` and `output_tokens` of the judge's requests, those without a verdict included. |
 
 ### `--judge-dry-run --json`
 

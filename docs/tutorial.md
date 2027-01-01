@@ -9,7 +9,7 @@ compares what it prints.
 
 ```console
 $ evalbench --version
-evalbench 0.5.0
+evalbench 0.6.0
 ```
 
 `python -m evalbench --version` does the same. If the command is not found, see
@@ -111,7 +111,7 @@ $ evalbench compare reports/echo/report.json reports/rule/report.json
 
 |           | Old                      | New                      |
 | --------- | ------------------------ | ------------------------ |
-| evalbench | 0.5.0                    | 0.5.0                    |
+| evalbench | 0.6.0                    | 0.6.0                    |
 | Model     | echo                     | rule                     |
 | Dataset   | examples/qa_sample.jsonl | examples/qa_sample.jsonl |
 | Examples  | 8                        | 8                        |
