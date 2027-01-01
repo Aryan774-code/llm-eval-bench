@@ -15,12 +15,13 @@ Text metrics compare *normalised* text:
   a number: "3.14" stays one token, and ".5" is read as "0.5". The backtick of
   Markdown code counts as punctuation;
 * the English articles "a", "an" and "the" are removed, but only where they are
-  used as articles: in front of another word.
+  used as articles: in front of another word. Markdown emphasis around them does
+  not matter ("**The Louvre**"), and the one in "state-of-the-art" counts too.
 
 Three rules keep wrong answers from comparing equal. The minus sign of a
 negative number is kept, whichever dash it was typed with. A letter that only
-looks like an article is kept: the "A" in "Vitamin A", "Plan A", "U.S.A." and
-"A B". And a reference made up only of articles or punctuation (the operator
+looks like an article is kept: the "A" in "Vitamin A", "Plan A", "U.S.A.",
+"A B" and "**A** is correct". And a reference made up only of articles or punctuation (the operator
 "%") is compared without removing them.
 """
 
@@ -40,18 +41,27 @@ Metric = Callable[[str, str], float]
 
 # An article is only removed when another word follows it, so the answer label
 # in "Vitamin A" stays. The word after it must not be a single letter ("A B"),
-# and the article must stand alone, not inside "U.S.A.".
+# and the article must stand alone, not inside "U.S.A.". Markdown emphasis may
+# touch the article or the word: "**The Louvre**", "the _Louvre_".
 _ARTICLES_RE = re.compile(
     r"""(?<![^\s"'(\[\u2018\u201c])      # at the start or after a space or an opening quote
+        (?P<opened>[*_]{1,3}+["'(\[\u2018\u201c]?)?
         (?P<article>a|an|the)
+        (?P<closed>[*_]{1,3}+)?
         \s+
-        (?=["'(\[\u2018\u201c]?           # an opening quote may come first
-           (?![^\W\d_](?!\w))             # not a single letter
+        (?=[*_]{0,3}+["'(\[\u2018\u201c]?[*_]{0,3}+   # the same may come before the word
+           (?![^\W\d_][*_]*+(?!\w))       # not a single letter
            \w)""",
     re.IGNORECASE | re.VERBOSE,
 )
-# A capital "A" in the middle of a sentence is a label ("Plan A is best").
-_SENTENCE_START_RE = re.compile(r"""(?:^|[.!?:;]["')\]\u2019\u201d]?\s+)["'(\[\u2018\u201c]?$""")
+# The article inside a hyphenated phrase, "state-of-the-art", which has to equal
+# "state of the art". Whole words on both sides: "3-a-2" and "x-a-y" stay.
+_HYPHENATED_ARTICLE_RE = re.compile(
+    r"(?<=[^\W\d_]{2}[-\u2010\u2011])(?P<article>a|an|the)[-\u2010\u2011](?=[^\W\d_]{2})",
+    re.IGNORECASE,
+)
+_OPENING = "\"'([\u2018\u201c"
+_CLOSING = "\"')]\u2019\u201d*_"
 _WHITESPACE_RE = re.compile(r"\s+")
 # Hyphen-like characters that people and models type for a minus sign: the
 # hyphen, the Unicode hyphens and dashes (U+2010 to U+2015) and the minus sign.
@@ -83,15 +93,39 @@ class MetricError(ValueError):
     """Raised for an unknown metric name or a reference a metric cannot use."""
 
 
+def _starts_sentence(text: str, place: int) -> bool:
+    """True if a sentence of ``text`` starts at ``place``, perhaps with an opening quote."""
+    if place and text[place - 1] in _OPENING:
+        place -= 1
+    end = place
+    while end and text[end - 1].isspace():
+        end -= 1
+    if end == 0:
+        return True
+    if end == place:
+        return False
+    while end and text[end - 1] in _CLOSING:
+        end -= 1
+    return end > 0 and text[end - 1] in ".!?:;"
+
+
 def _strip_articles(text: str) -> str:
     """Remove "a", "an" and "the" where they are used as articles."""
 
     def replace(match: re.Match[str]) -> str:
-        if match["article"] == "A" and not _SENTENCE_START_RE.search(text, 0, match.start()):
+        # A capital "A" in the middle of a sentence is a label ("Plan A is
+        # best"), and so is a letter emphasised on its own ("**A** is correct").
+        letter = match["article"]
+        if letter == "A" and not _starts_sentence(text, match.start()):
+            return match[0]
+        if letter in "Aa" and match["opened"] and match["closed"]:
             return match[0]
         return " "
 
-    return _ARTICLES_RE.sub(replace, text)
+    def replace_hyphenated(match: re.Match[str]) -> str:
+        return match[0] if match["article"] == "A" else ""
+
+    return _HYPHENATED_ARTICLE_RE.sub(replace_hyphenated, _ARTICLES_RE.sub(replace, text))
 
 
 def _fold(text: str, *, articles: bool = False) -> str:

@@ -9,7 +9,7 @@ compares what it prints.
 
 ```console
 $ evalbench --version
-evalbench 0.4.0
+evalbench 0.5.0
 ```
 
 `python -m evalbench --version` does the same. If the command is not found, see
@@ -111,7 +111,7 @@ $ evalbench compare reports/echo/report.json reports/rule/report.json
 
 |           | Old                      | New                      |
 | --------- | ------------------------ | ------------------------ |
-| evalbench | 0.4.0                    | 0.4.0                    |
+| evalbench | 0.5.0                    | 0.5.0                    |
 | Model     | echo                     | rule                     |
 | Dataset   | examples/qa_sample.jsonl | examples/qa_sample.jsonl |
 | Examples  | 8                        | 8                        |
@@ -119,7 +119,7 @@ $ evalbench compare reports/echo/report.json reports/rule/report.json
 
 ## Aggregate scores
 
-Mean over the examples compared (8). An errored one counts as 0.
+Mean over the examples compared (8). A score missing because of an error counts as 0.
 
 | Metric      |   Old |   New |  Delta |
 | ----------- | ----: | ----: | -----: |

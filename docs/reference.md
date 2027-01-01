@@ -74,7 +74,7 @@ that is not a string is shown in its JSON form (`3`, `true`). Groups get no
 confidence interval. `id`, `input` and `expected` are not fields you can group by.
 
 `--fail-under`: a mean equal to the threshold passes. The metric must be one
-that the run computes. Errored examples count as 0. The reports are written
+that the run computes. Scores missing because of an error count as 0. The reports are written
 whether or not a threshold is missed.
 
 ## `evalbench rescore`
@@ -123,11 +123,11 @@ Shows what changed between two `report.json` files.
   a delta.
 - Only metrics present in both reports are compared. The others are named.
 - An example that errored in either run is listed under errors, not as improved
-  or regressed. It still counts as 0 in the means.
+  or regressed. In the means, its missing scores count as 0.
 - An example is improved if a score rose and none fell, regressed in the
   reverse case, and mixed if both happened.
 - When the reports were written by different versions, a note says so: scoring
-  rules changed in 0.2.0, 0.3.0 and 0.4.0 (see the [changelog](../CHANGELOG.md)).
+  rules changed in 0.2.0, 0.3.0, 0.4.0 and 0.5.0 (see the [changelog](../CHANGELOG.md)).
   Run `rescore` on the older report first to score both the same way.
 - Reports written by 0.1.0 can be read.
 
@@ -300,8 +300,9 @@ All metrics return a value between 0 and 1.
 | `rouge_l` | F1 over the longest common subsequence of tokens, so order matters. Precision and recall are weighted equally. Never above `token_f1`. |
 | `llm_judge` | Optional and off by default: Claude grades the answer from 1 to 5 against the references and a rubric, reported as 0, 0.25, 0.5, 0.75 or 1. Costs a request per example and is not repeatable. See [The `llm_judge` metric](#the-llm_judge-metric). |
 
-An example that errored counts as 0 for every metric and stays in the
-denominator of the mean.
+An example counts as 0 for every metric if the model failed. If a metric failed,
+the example counts as 0 for that metric and keeps its other scores. Either way it
+has an `error` and stays in the denominator of the mean.
 
 ### How text is normalised
 
@@ -319,7 +320,10 @@ denominator of the mean.
   counts as punctuation, so the Markdown in "run `make test`" does not stick to
   the words.
 - The articles "a", "an" and "the" are removed where they are used as articles,
-  that is, in front of another word: "The Paris" equals "Paris".
+  that is, in front of another word: "The Paris" equals "Paris". Markdown
+  emphasis around the article or the word makes no difference, so "**The Paris**"
+  does too. An article between the hyphens of a phrase is removed as well:
+  "state-of-the-art" equals "state of the art".
 
 Four rules stop wrong answers from comparing equal:
 
@@ -332,8 +336,9 @@ Four rules stop wrong answers from comparing equal:
   not a decimal number and is split.
 - A letter that only looks like an article is kept. That covers an "a" at the
   end ("Vitamin A", "Plan A"), inside an abbreviation ("U.S.A." is not "U.S."),
-  before a single letter ("A B" is not "B"), and a capital "A" in the middle of
-  a sentence ("Plan A is best").
+  before a single letter ("A B" is not "B"), a capital "A" in the middle of a
+  sentence ("Plan A is best"), and a letter emphasised on its own ("**A** is
+  correct").
 - A reference that consists only of articles or punctuation, such as the
   operator "%", is compared with them kept. Otherwise nothing of it would be
   left and an empty output would match.
@@ -369,7 +374,7 @@ same Python interpreter, started with `-I -c` and a few lines of
 standard-library code, talking over its standard input and output. If a search
 has not answered after `--regex-timeout` seconds (default 2), the helper is
 killed, the example is recorded with the error `MetricError: regex_match gave
-up after 2 s ...`, it counts as 0 for every metric, and the run goes on with a
+up after 2 s ...`, it counts as 0 for `regex_match`, and the run goes on with a
 new helper. This is the same on Linux, macOS and Windows; it uses no signals.
 
 - One helper is started when the first search needs it, and one more for each
@@ -429,8 +434,8 @@ evalbench run --dataset qa.jsonl --model rule:rules.json --metrics exact_match,l
 - **A bad reply is never guessed.** A reply that is not exactly one JSON
   object with an integer `score` from 1 to 5 and a `reasoning` string, or that
   was cut off, is asked for once more. If the second reply is bad too, the
-  example is recorded as an error (`JudgeError: ...`), counts as 0 for every
-  metric and is not cached. A refusal and a failed request are errors at once.
+  example is recorded as an error (`JudgeError: ...`), counts as 0 for
+  `llm_judge` and is not cached. A refusal and a failed request are errors at once.
 - **The budget.** `--judge-budget N` caps the requests of one command,
   retries included. When it is used up the remaining examples get an error.
   Run the command again with `--resume` and a new budget: the model is not

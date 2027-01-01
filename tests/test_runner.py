@@ -2,13 +2,22 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
+from evalbench.compare import compare_reports, load_report
 from evalbench.dataset import Example
-from evalbench.metrics import resolve_metrics
+from evalbench.metrics import MetricError, exact_match, resolve_metrics
 from evalbench.models import EchoModel, RuleModel
-from evalbench.runner import ExampleResult, aggregate_scores, evaluate_example, run_eval
+from evalbench.report import write_reports
+from evalbench.runner import (
+    ExampleResult,
+    aggregate_scores,
+    evaluate_example,
+    generation_failed,
+    run_eval,
+)
 
 METRICS = resolve_metrics(["exact_match", "token_f1"])
 
@@ -144,3 +153,48 @@ def test_run_result_serialises_to_plain_data():
     assert data["results"][0]["expected"] == ["x", "y"]
     assert data["aggregate"] == {"exact_match": 1.0, "token_f1": 1.0}
     assert isinstance(run.results[0], ExampleResult)
+
+
+def _broken(prediction: str, reference: str) -> float:
+    raise MetricError("this metric is broken")
+
+
+def _also_broken(prediction: str, reference: str) -> float:
+    raise RuntimeError("so is this one")
+
+
+def test_a_failing_metric_leaves_the_other_scores() -> None:
+    """Before, one failed metric counted as 0 for every metric of the example."""
+    metrics = {"broken": _broken, "exact_match": exact_match, "also_broken": _also_broken}
+    run = run_eval([example("1", "a", "a"), example("2", "b", "x")], EchoModel(), metrics)
+    assert [result.scores for result in run.results] == [{"exact_match": 1.0}, {"exact_match": 0.0}]
+    assert run.results[0].error == (
+        "MetricError: this metric is broken; RuntimeError: so is this one"
+    )
+    assert run.errors == 2
+    assert run.aggregate == {"broken": 0.0, "exact_match": 0.5, "also_broken": 0.0}
+
+
+def test_an_empty_output_with_a_score_was_generated() -> None:
+    """Its scoring failed, so a resume must not ask the model again."""
+    run = run_eval(
+        [example("1", "", "a")], EchoModel(), {"also_broken": _also_broken, "exact_match": exact_match}
+    )
+    (result,) = run.results
+    assert result.output == "" and result.error is not None
+    assert not generation_failed(result)
+
+
+def test_reports_and_comparisons_show_the_scores_that_were_given(tmp_path: Path) -> None:
+    examples = [example("1", "a", "a"), example("2", "b", "x")]
+    partial = run_eval(examples, EchoModel(), {"broken": _broken, "exact_match": exact_match})
+    json_path, markdown_path = write_reports(partial, tmp_path / "partial")
+    row = next(line for line in markdown_path.read_text("utf-8").splitlines() if line.startswith("| 1 |"))
+    assert row.endswith("| ERROR: MetricError: this metric is broken | - | 1.000 |")
+
+    report = load_report(json_path)
+    assert report.rows["1"].scores == {"exact_match": 1.0}
+    comparison = compare_reports(report, report)
+    assert comparison.aggregate["exact_match"].old == 0.5
+    assert comparison.whole_reports["exact_match"].new == 0.5
+    assert comparison.aggregate["broken"].old == 0.0

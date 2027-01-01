@@ -66,7 +66,7 @@ The pattern has a shape that can take exponential time, such as `(a+)+` or
 
 One search hit the time limit. The pattern of that example backtracks too much
 on the model's output; the check before the run cannot foresee every such
-pattern. The example counts as 0 and the exit code is 1. Simplify the pattern.
+pattern. The example counts as 0 for `regex_match` and the exit code is 1. Simplify the pattern.
 If you are sure it is only slow, raise `--regex-timeout`, then run
 `evalbench rescore` on the report (or the same command with `--resume`): the
 saved output is scored again and the model is not called.
@@ -166,11 +166,12 @@ A threshold needs its metric in `--metrics`.
 
 At least one example errored. The summary line says how many
 (`Examples: 50 (2 errors)`); `report.md` shows `ERROR: ...` in the output column
-of those rows.
+of those rows, and `-` for each score that is missing.
 
 ## The scores differ from an older report of the same outputs
 
-The scoring rules changed in 0.2.0, in 0.3.0 and (backticks only) in 0.4.0; the
+The scoring rules changed in 0.2.0, in 0.3.0, (backticks only) in 0.4.0 and in
+0.5.0 (articles next to Markdown emphasis or hyphens, and failed metrics); the
 [changelog](../CHANGELOG.md) lists how. `evalbench compare` prints a note when
 two reports come from different versions. Run `evalbench rescore` on the older
 report and compare the result.

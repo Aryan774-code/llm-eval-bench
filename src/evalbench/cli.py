@@ -83,7 +83,7 @@ def _add_scoring_options(command: argparse.ArgumentParser) -> None:
         metavar="METRIC=VALUE",
         help=(
             f"exit with code {EXIT_BELOW_THRESHOLD} if the mean of METRIC is below VALUE (0 to 1); "
-            "errored examples count as 0; repeatable"
+            "scores missing because of an error count as 0; repeatable"
         ),
     )
     command.add_argument(
@@ -340,7 +340,7 @@ def format_thresholds(run: RunResult, thresholds: Mapping[str, float]) -> str:
         for name, minimum in thresholds.items()
     ]
     if run.errors:
-        lines.append(f"note: {run.errors} of {run.total} examples errored and count as 0")
+        lines.append(f"note: {run.errors} of {run.total} examples errored; their missing scores count as 0")
     return "\n".join(lines)
 
 

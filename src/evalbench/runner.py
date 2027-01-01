@@ -276,22 +276,23 @@ def score_example(
 
     A :class:`evalbench.judge.Judge` among the metrics is asked once per
     example, with the question and all references; its verdict is the third
-    item, otherwise ``None``. If a metric raises, the scores are empty and the
-    error says why.
+    item, otherwise ``None``. A metric that raises has no score, and the error
+    says why; the other metrics keep theirs.
     """
     scores: dict[str, float] = {}
     verdict: dict[str, Any] | None = None
-    try:
-        for name, metric in metrics.items():
+    errors: list[str] = []
+    for name, metric in metrics.items():
+        try:
             if isinstance(metric, Judge):
                 graded = metric.grade(question, output, expected)
                 scores[name] = graded.value
                 verdict = graded.to_dict()
             else:
                 scores[name] = score(metric, output, expected)
-    except Exception as exc:  # noqa: BLE001 - a failing example must not stop the whole run
-        return {}, f"{type(exc).__name__}: {exc}", None
-    return scores, None, verdict
+        except Exception as exc:  # noqa: BLE001 - a failing example must not stop the whole run
+            errors.append(f"{type(exc).__name__}: {exc}")
+    return scores, "; ".join(errors) or None, verdict
 
 
 def score_output(
@@ -367,12 +368,14 @@ def generation_failed(result: ExampleResult) -> bool:
     """True if the model gave no output for this example, so there is nothing to score.
 
     A result with an error and an output failed in *scoring*: a metric raised,
-    for example ``regex_match`` at its time limit. So did one whose error is a
-    ``MetricError`` or the judge's ``JudgeError``, even if the output is empty.
+    for example ``regex_match`` at its time limit. So did one that has a score,
+    or whose error is a ``MetricError`` or the judge's ``JudgeError``, even if
+    the output is empty.
     """
     return (
         result.error is not None
         and not result.output
+        and not result.scores
         and not result.error.startswith(("MetricError", "JudgeError"))
     )
 
@@ -416,8 +419,9 @@ def aggregate_scores(
 ) -> dict[str, float]:
     """Mean score per metric over all examples.
 
-    An example that errored counts as 0.0 for every metric, so failures lower
-    the aggregate instead of being silently left out.
+    A missing score counts as 0.0: every metric's if the model failed, otherwise
+    that of the metric that failed. So failures lower the aggregate instead of
+    being silently left out.
     """
     if not results:
         return {name: 0.0 for name in metric_names}
@@ -430,7 +434,7 @@ def aggregate_scores(
 def bootstrap_scores(
     results: Sequence[ExampleResult], metric_names: Sequence[str], seed: int = DEFAULT_SEED
 ) -> BootstrapResult:
-    """Confidence intervals for :func:`aggregate_scores`, counting errors as 0.0 too."""
+    """Confidence intervals for :func:`aggregate_scores`, counting missing scores as 0.0 too."""
     return bootstrap_means(
         {name: [result.scores.get(name, 0.0) for result in results] for name in metric_names},
         seed=seed,
@@ -454,8 +458,8 @@ def group_scores(
 ) -> dict[str, GroupSummary]:
     """Mean score per metric for each value of the metadata key ``key``.
 
-    Groups are listed in order of first appearance. As in the overall mean, an
-    errored example counts as 0.0.
+    Groups are listed in order of first appearance. As in the overall mean, a
+    missing score counts as 0.0.
     """
     members: dict[str, list[ExampleResult]] = {}
     for result in results:

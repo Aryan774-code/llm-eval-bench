@@ -402,7 +402,7 @@ def test_an_example_without_a_verdict_is_an_error_that_counts_as_zero(tmp_path: 
     assert failed.error == (
         "JudgeError: no valid verdict after two tries: the judge's reply is not JSON"
     )
-    assert failed.scores == {} and failed.judge is None
+    assert failed.scores == {"exact_match": 0.0} and failed.judge is None
     assert failed.output == "question 1"  # the model's answer is kept
     assert run.errors == 1
     assert run.aggregate["llm_judge"] == pytest.approx(2 / 3)
