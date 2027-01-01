@@ -39,7 +39,7 @@ everything else.
 | Code | Name | Meaning | JSON on stdout |
 | --- | --- | --- | --- |
 | `0` | success | Everything ran and every `--fail-under` threshold was met. | yes |
-| `1` | partial result | The command finished, but at least one example has an `error` and counts as 0. For `calibrate`: at least one item got no verdict. | yes |
+| `1` | partial result | The command finished, but at least one example has an `error`; its missing scores count as 0. For `calibrate`: at least one item got no verdict. | yes |
 | `2` | bad usage or input error | A mistyped option, an unreadable or invalid file, a refused pattern, a missing program or key, an unusable `--out-dir`. Nothing was sent to a model. | no |
 | `3` | below threshold | A `--fail-under` threshold was missed, whether or not examples errored. | yes |
 | `130` | interrupted | Ctrl-C during `run`. Finished examples are in `results.jsonl`; `run --resume` continues. | no |
@@ -59,7 +59,7 @@ Real output of that command:
 ```json
 {
   "schema_version": 1,
-  "evalbench_version": "0.4.0",
+  "evalbench_version": "0.5.0",
   "model": "rule",
   "dataset": "examples/qa_sample.jsonl",
   "metrics": [
@@ -184,7 +184,7 @@ Real output of that command:
 | `resumed` | integer | Results reused by `--resume`. |
 | `rescored_from` | string or null | For `rescore`: the version that wrote the original report. |
 | `usage` | object or null | `requests`, `input_tokens`, `output_tokens` summed over the examples; null if the model reports none. |
-| `aggregate` | object | Metric name to mean score, 0 to 1, rounded to 4 places. Errored examples count as 0. |
+| `aggregate` | object | Metric name to mean score, 0 to 1, rounded to 4 places. A score that is missing because of an error counts as 0. |
 | `confidence_intervals` | object or null | `method`, `confidence`, `resamples`, `seed`, and `intervals`: metric name to `{"low", "high"}`, or to null with a single example. |
 | `group_by` | string or null | `--group-by`. |
 | `groups` | object | Group name to `{"examples", "errors", "aggregate"}`. Empty without `--group-by`. |
@@ -203,9 +203,9 @@ Each item of `results`:
 | `input` | string | The question. |
 | `expected` | list of strings | The references. |
 | `output` | string | What the model answered. Empty if the model failed. |
-| `scores` | object | Metric name to score, 0 to 1, not rounded. Empty if the example errored. |
+| `scores` | object | Metric name to score, 0 to 1, not rounded. A metric that failed is missing; empty if the model failed. |
 | `latency_seconds` | number | Time for the model call and the scoring. |
-| `error` | string or null | `<ErrorType>: <message>` if the model or a metric failed. |
+| `error` | string or null | `<ErrorType>: <message>` if the model or a metric failed. Several failed metrics are separated by `; `. |
 | `truncated` | boolean | True if the output was cut off at the token limit. |
 | `stop_reason` | string or null | The model's stop reason, if it reports one. |
 | `usage` | object or null | `input_tokens` and `output_tokens` of this example. |
@@ -239,7 +239,7 @@ Real output:
   "schema_version": 1,
   "command": "compare",
   "old": {
-    "evalbench_version": "0.4.0",
+    "evalbench_version": "0.5.0",
     "model": "echo",
     "dataset": "examples/qa_sample.jsonl",
     "metrics": [
@@ -250,7 +250,7 @@ Real output:
     "errors": 0
   },
   "new": {
-    "evalbench_version": "0.4.0",
+    "evalbench_version": "0.5.0",
     "model": "rule",
     "dataset": "examples/qa_sample.jsonl",
     "metrics": [
