@@ -28,7 +28,7 @@ class ReportError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ReportRow:
-    """One example from a report. ``scores`` is empty when ``error`` is set."""
+    """One example from a report. With an ``error``, scores can be missing from ``scores``."""
 
     id: str
     input: str
@@ -121,7 +121,8 @@ class Comparison:
 
     ``aggregate`` holds means over the examples that are the same in both
     reports; ``whole_reports`` holds each report's mean over all its own
-    examples. An errored example counts as 0 in both, as it does in a run.
+    examples. A score that is missing because of an error counts as 0 in both, as
+    it does in a run.
     """
 
     old: LoadedReport
@@ -233,7 +234,7 @@ def _parse_row(record: Any, metrics: Sequence[str], where: str) -> ReportRow:
     if row.error is not None:
         if not isinstance(row.error, str):
             raise ReportError(f"{where}: 'error' must be a string or null")
-        return row
+        metrics = [name for name in metrics if name in row.scores]  # those that did not fail
     for name in metrics:
         value = finite_number(row.scores.get(name))
         if value is None:
@@ -289,7 +290,7 @@ def load_report(path: Path) -> LoadedReport:
 def _mean(rows: Sequence[ReportRow], metric: str) -> float | None:
     if not rows:
         return None
-    return math.fsum(row.scores[metric] for row in rows if row.error is None) / len(rows)
+    return math.fsum(row.scores.get(metric, 0.0) for row in rows) / len(rows)
 
 
 def compare_reports(old: LoadedReport, new: LoadedReport) -> Comparison:
@@ -427,7 +428,8 @@ def render_comparison(comparison: Comparison) -> str:
             "",
             "## Aggregate scores",
             "",
-            f"Mean over the examples compared ({comparison.compared}). An errored one counts as 0.",
+            f"Mean over the examples compared ({comparison.compared}). A score missing "
+            + "because of an error counts as 0.",
             "",
         ]
         lines += _table(

@@ -116,7 +116,7 @@ def _group_section(run: RunResult) -> list[str]:
         "",
         f"## Scores by `{_one_line(run.group_by)}`",
         "",
-        "Mean per group. An example that errored counts as 0 for every metric.",
+        "Mean per group. A score that is missing because of an error counts as 0.",
         "",
         render_group_table(run),
     ]
@@ -169,7 +169,7 @@ def render_markdown(run: RunResult) -> str:
         "",
         "## Aggregate scores",
         "",
-        "Mean over all examples. An example that errored counts as 0 for every metric.",
+        "Mean over all examples. A score that is missing because of an error counts as 0.",
         "",
         render_summary_table(run),
         *_interval_note(run),
@@ -184,10 +184,11 @@ def render_markdown(run: RunResult) -> str:
     for result in run.results:
         if result.error is not None:
             output = table_cell(f"ERROR: {result.error}")
-            scores = ["-" for _ in run.metrics]
         else:
             output = table_cell(("[truncated] " if result.truncated else "") + result.output)
-            scores = [f"{result.scores[name]:.3f}" for name in run.metrics]
+        scores = [
+            f"{result.scores[name]:.3f}" if name in result.scores else "-" for name in run.metrics
+        ]
         lines.append(
             f"| {table_cell(result.id)} | {table_cell(result.input)} | {_expected_cell(result)} "
             f"| {output} | " + " | ".join(scores) + " |"
