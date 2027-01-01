@@ -235,6 +235,33 @@ def test_truncation_usage_and_version_are_recorded(
     assert "- Token usage: 30 input, 12 output over 3 requests" in markdown
 
 
+def test_a_refused_request_is_an_error_whose_tokens_are_counted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    class RefusingClient(StubClient):
+        def create(self, **request: Any) -> SimpleNamespace:
+            reply = super().create(**request)
+            if request["messages"][0]["content"] == "in1":
+                reply.stop_reason = "refusal"
+            return reply
+
+    model = AnthropicModel(model="stub", client=RefusingClient())
+    monkeypatch.setattr("evalbench.cli.build_model", lambda *args, **options: model)
+    code = main([
+        "run", "--dataset", str(numbered(tmp_path, 3)), "--model", "anthropic:stub",
+        "--concurrency", "1", "--out-dir", str(tmp_path / "o"),
+    ])
+    assert code == 1
+    assert "usage: 3 requests, 30 input tokens, 12 output tokens" in capsys.readouterr().err
+    data = json.loads((tmp_path / "o" / "report.json").read_text(encoding="utf-8"))
+    assert data["usage"] == model.usage == {"requests": 3, "input_tokens": 30, "output_tokens": 12}
+    assert data["errors"] == 1
+    refused = data["results"][1]
+    assert refused["error"] == "ModelError: the model declined to answer this request"
+    assert (refused["output"], refused["scores"]) == ("", {})
+    assert refused["usage"] == {"input_tokens": 10, "output_tokens": 4}
+
+
 def test_models_without_usage_report_null(tmp_path: Path):
     assert main(["run", "--dataset", str(DATASET), "--model", "echo", "--out-dir", str(tmp_path)]) in (0, 1)
     data = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))

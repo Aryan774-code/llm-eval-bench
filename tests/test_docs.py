@@ -185,7 +185,7 @@ def test_every_exit_code_metric_and_setting_is_in_the_reference():
 def test_the_readme_has_a_stability_section_and_says_what_was_only_run_against_stubs():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     stability = section(readme, "## Stability")
-    assert "0.x" in stability and "0.4.x" in stability
+    assert "0.x" in stability and f"{__version__.rsplit('.', 1)[0]}.x" in stability
     assert "docs/integration.md" in stability
     flat = " ".join(readme.split())
     assert "only been run against a stub judge" in flat
