@@ -30,7 +30,14 @@ BASE_URL_ENV_VAR = "ANTHROPIC_BASE_URL"
 
 
 class ModelError(RuntimeError):
-    """Raised when a model cannot be built or cannot produce an output."""
+    """Raised when a model cannot be built or cannot produce an output.
+
+    The token counts are set when the provider reported them for a request that
+    gave no output, such as a refusal.
+    """
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 @runtime_checkable
@@ -211,7 +218,9 @@ class AnthropicModel:
 
         stop_reason = getattr(response, "stop_reason", None)
         if stop_reason == "refusal":
-            raise ModelError("the model declined to answer this request")
+            refused = ModelError("the model declined to answer this request")
+            refused.input_tokens, refused.output_tokens = input_tokens, output_tokens
+            raise refused
         text = "".join(
             block.text for block in response.content if getattr(block, "type", None) == "text"
         ).strip()

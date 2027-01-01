@@ -14,14 +14,18 @@ Text metrics compare *normalised* text:
 * punctuation is removed and whitespace collapsed, except the decimal point of
   a number: "3.14" stays one token, and ".5" is read as "0.5". The backtick of
   Markdown code counts as punctuation;
+* a contraction stays one word, so the "d" of "I'd" and the "t" of "don't" are
+  not words of their own. The possessive "'s" is split off: "Paris's" still
+  holds the word "Paris";
 * the English articles "a", "an" and "the" are removed, but only where they are
   used as articles: in front of another word. Markdown emphasis around them does
   not matter ("**The Louvre**"), and the one in "state-of-the-art" counts too.
 
 Three rules keep wrong answers from comparing equal. The minus sign of a
-negative number is kept, whichever dash it was typed with. A letter that only
-looks like an article is kept: the "A" in "Vitamin A", "Plan A", "U.S.A.",
-"A B" and "**A** is correct". And a reference made up only of articles or punctuation (the operator
+negative number is kept, whichever dash it was typed with, also in front of a
+currency sign ("-$5"). A letter that only looks like an article is kept: the "A"
+in "Vitamin A", "Plan A", "U.S.A.", "A B" and "**A** is correct", and an "A" at
+the end of a line. And a reference made up only of articles or punctuation (the operator
 "%") is compared without removing them.
 """
 
@@ -48,7 +52,7 @@ _ARTICLES_RE = re.compile(
         (?P<opened>[*_]{1,3}+["'(\[\u2018\u201c]?)?
         (?P<article>a|an|the)
         (?P<closed>[*_]{1,3}+)?
-        \s+
+        (?P<space>\s+)
         (?=[*_]{0,3}+["'(\[\u2018\u201c]?[*_]{0,3}+   # the same may come before the word
            (?![^\W\d_][*_]*+(?!\w))       # not a single letter
            \w)""",
@@ -63,19 +67,33 @@ _HYPHENATED_ARTICLE_RE = re.compile(
 _OPENING = "\"'([\u2018\u201c"
 _CLOSING = "\"')]\u2019\u201d*_"
 _WHITESPACE_RE = re.compile(r"\s+")
+_LINE_BREAK_RE = re.compile("[\n\r\u2028\u2029]")
+# The apostrophe of "I'd", "we'll", "they're", "I've", "I'm" and "don't", straight
+# or curly. Not that of "Paris's": a possessive is not part of the name.
+_CONTRACTION_RE = re.compile(
+    r"(?<=[^\W\d_])['\u2019](?=(?:d|ll|re|ve|m)(?![^\W_]))"
+    r"|(?<=[^\W\d_]n)['\u2019](?=t(?![^\W_]))"
+)
 # Hyphen-like characters that people and models type for a minus sign: the
 # hyphen, the Unicode hyphens and dashes (U+2010 to U+2015) and the minus sign.
 _DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
-# A dash directly before a number, but not inside "2024-12" or "covid-19".
-_NEGATIVE_RE = re.compile(rf"(?<![\w)\]])[{_DASHES}](?=\.?\d)")
+_CURRENCY = "$\u00a2-\u00a5\u20a0-\u20cf"
+# A dash directly before a number, but not inside "2024-12" or "covid-19"; or
+# before an amount such as "$5", but not inside "$3-$5" or "3\u20ac-\u20ac5".
+_NEGATIVE_RE = re.compile(
+    rf"(?<![\w)\]])[{_DASHES}](?=\.?\d)|(?<![\w)\]{_CURRENCY}])[{_DASHES}](?=[{_CURRENCY}]\.?\d)"
+)
 # Not a punctuation character to Unicode, so it survives punctuation removal.
 _MINUS_SIGN = "\u2212"
+# "$-5", which is written "-$5" as well.
+_MINUS_AFTER_CURRENCY_RE = re.compile(rf"(?<!\w)([{_CURRENCY}]){_MINUS_SIGN}(?=\.?\d)")
 # Invisible characters that models and copy-paste add: zero-width space,
 # non-joiner and joiner, direction marks, word joiner, byte order mark and the
 # soft hyphen.
 _INVISIBLE_RE = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
 # "1,000" and "12,345,678": groups of exactly three digits, not "1,2" or "0.123,456".
-_GROUPED_NUMBER_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?![\d,])")
+# A comma after the number belongs to the sentence, unless a digit follows it.
+_GROUPED_NUMBER_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d|,\d)")
 # The point of a decimal number: digits on both sides and no second point, so
 # "3.14" but not the date "12.05.2024" and not the full stop in "It was 3.".
 _DECIMAL_POINT_RE = re.compile(r"(?<![\d.])\d+(\.)\d+(?!\d|\.\d)")
@@ -114,9 +132,12 @@ def _strip_articles(text: str) -> str:
 
     def replace(match: re.Match[str]) -> str:
         # A capital "A" in the middle of a sentence is a label ("Plan A is
-        # best"), and so is a letter emphasised on its own ("**A** is correct").
+        # best"), and so is a letter emphasised on its own ("**A** is correct") or
+        # at the end of a line ("Answer: A" above an explanation).
         letter = match["article"]
-        if letter == "A" and not _starts_sentence(text, match.start()):
+        if letter == "A" and (
+            _LINE_BREAK_RE.search(match["space"]) or not _starts_sentence(text, match.start())
+        ):
             return match[0]
         if letter in "Aa" and match["opened"] and match["closed"]:
             return match[0]
@@ -144,6 +165,7 @@ def _fold(text: str, *, articles: bool = False) -> str:
     text = unicodedata.normalize("NFKC", text.casefold())
     text = _GROUPED_NUMBER_RE.sub(lambda match: match[0].replace(",", ""), text)
     text = _NEGATIVE_RE.sub(_MINUS_SIGN, text)
+    text = _MINUS_AFTER_CURRENCY_RE.sub(rf"{_MINUS_SIGN}\1", text)
     return _LEADING_POINT_RE.sub("0.", text)
 
 
@@ -157,10 +179,12 @@ def _is_punctuation(char: str) -> bool:
 
 
 def _strip_punctuation(text: str) -> str:
-    """Replace punctuation by spaces, keeping the decimal point of a number."""
-    decimal_points = {match.start(1) for match in _DECIMAL_POINT_RE.finditer(text)}
+    """Replace punctuation by spaces, keeping decimal points and the apostrophe of "don't"."""
+    text = _CONTRACTION_RE.sub("'", text)
+    kept = {match.start(1) for match in _DECIMAL_POINT_RE.finditer(text)}
+    kept.update(match.start() for match in _CONTRACTION_RE.finditer(text))
     return "".join(
-        " " if _is_punctuation(char) and place not in decimal_points else char
+        " " if _is_punctuation(char) and place not in kept else char
         for place, char in enumerate(text)
     )
 

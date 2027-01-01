@@ -16,7 +16,7 @@ from evalbench.bootstrap import DEFAULT_SEED, BootstrapResult, bootstrap_means
 from evalbench.dataset import DatasetError, Example
 from evalbench.judge import Judge
 from evalbench.metrics import Metric, MetricError, score, validate_reference
-from evalbench.models import Generation, Model
+from evalbench.models import Generation, Model, ModelError
 
 ProgressCallback = Callable[["ExampleResult"], None]
 
@@ -343,6 +343,10 @@ def evaluate_example(
         generation = _generate(model, example.input)
     except Exception as exc:  # noqa: BLE001 - a failing example must not stop the whole run
         error = f"{type(exc).__name__}: {exc}"
+        if isinstance(exc, ModelError):  # a refusal has no output, but it was paid for
+            generation = Generation(
+                text="", input_tokens=exc.input_tokens, output_tokens=exc.output_tokens
+            )
     else:
         scores, error, verdict = score_example(
             example.input, generation.text, example.expected, metrics

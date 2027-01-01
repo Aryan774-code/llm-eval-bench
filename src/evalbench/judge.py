@@ -89,7 +89,14 @@ VERDICT_SCHEMA: dict[str, Any] = {
 
 
 class JudgeError(MetricError):
-    """Raised when the judge gives no usable verdict. The example is recorded as an error."""
+    """Raised when the judge gives no usable verdict. The example is recorded as an error.
+
+    A backend that got a reply it cannot use sets the token counts of that
+    request here, so that the report still counts them.
+    """
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class _MalformedVerdictError(JudgeError):
@@ -221,18 +228,22 @@ class AnthropicJudgeBackend:
             int(count) if isinstance(count, (int, float)) else None for count in counts
         )
         stop_reason = getattr(response, "stop_reason", None)
-        if stop_reason == "refusal":
-            raise JudgeError("the judge model declined to grade this example")
-        if stop_reason != "end_turn":
-            # max_tokens, schema_enforcement_failed: whatever text there is, is not a verdict.
-            raise _MalformedVerdictError(f"the judge's reply stopped early ({stop_reason})")
         texts = [
             block.text
             for block in getattr(response, "content", None) or []
             if getattr(block, "type", None) == "text"
         ]
-        if not texts:
-            raise _MalformedVerdictError("the judge's reply has no text")
+        error: JudgeError | None = None
+        if stop_reason == "refusal":
+            error = JudgeError("the judge model declined to grade this example")
+        elif stop_reason != "end_turn":
+            # max_tokens, schema_enforcement_failed: whatever text there is, is not a verdict.
+            error = _MalformedVerdictError(f"the judge's reply stopped early ({stop_reason})")
+        elif not texts:
+            error = _MalformedVerdictError("the judge's reply has no text")
+        if error is not None:
+            error.input_tokens, error.output_tokens = input_tokens, output_tokens
+            raise error
         return JudgeReply(texts[-1], input_tokens, output_tokens)
 
 
@@ -360,11 +371,18 @@ class Judge:
             self.calls += 1
         if self.backend is None:
             raise JudgeError("this judge has no backend and can only read its cache")
-        reply = self.backend.complete(SYSTEM_PROMPT, user)
-        with self._lock:
-            self.input_tokens += reply.input_tokens or 0
-            self.output_tokens += reply.output_tokens or 0
+        try:
+            reply = self.backend.complete(SYSTEM_PROMPT, user)
+        except JudgeError as exc:
+            self._count_tokens(exc)
+            raise
+        self._count_tokens(reply)
         return parse_verdict(reply.text)
+
+    def _count_tokens(self, source: JudgeReply | JudgeError) -> None:
+        with self._lock:
+            self.input_tokens += source.input_tokens or 0
+            self.output_tokens += source.output_tokens or 0
 
     def grade(self, question: str, answer: str, references: Sequence[str]) -> Verdict:
         """Grade ``answer``. A stored verdict is returned without a request.
