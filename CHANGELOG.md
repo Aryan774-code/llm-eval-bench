@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.0 - 2027-01-01
+
+### Scores change in this release
+
+To put an old report on the new rules, run `evalbench rescore`.
+
+- **An article next to Markdown emphasis is removed like any other.** The output
+  "**The Eiffel Tower**" scored 0 in `exact_match` against "Eiffel Tower",
+  although "The Eiffel Tower" scored 1. A letter emphasised on its own stays, so
+  "**A** is correct" still contains the answer "A".
+- **"state-of-the-art" equals "state of the art".** The article between the
+  hyphens was kept and the one between the spaces removed. Letters and numbers on
+  their own, as in "3-a-2", are not touched.
+- An "A" that starts a text after a blank is an article, as without the blank.
+- **A metric that fails no longer takes the other scores with it.** When
+  `regex_match` ran out of time or the judge gave no verdict, the example counted
+  as 0 for every metric. It now counts as 0 for the metric that failed. The
+  example still has an `error`, and the exit code is still 1.
+
+### Changes you may notice
+
+- In `report.json`, `scores` of an example with an `error` can hold the metrics
+  that worked. It used to be empty. If the model failed it still is. If several
+  metrics fail, `error` names them all, separated by `; `.
+- The judge is asked about an answer even when an earlier metric failed on it.
+
+### Fixed
+
+- Normalising a long text with many capital "A"s no longer takes time that grows
+  with the square of its length.
+
 ## 0.4.0 - 2026-12-29
 
 ### Scores change in this release

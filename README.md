@@ -50,14 +50,14 @@ Each version is published on the
 wheel and a source archive. Download the wheel and install the file:
 
 ```bash
-pip install llm_eval_bench-0.4.0-py3-none-any.whl
+pip install llm_eval_bench-0.5.0-py3-none-any.whl
 ```
 
 Do not run `pip install llm-eval-bench`. This project is not published on PyPI,
 so that name there, now or later, is not this code.
 
 For the optional Claude adapter, add the extra: `pip install -e ".[anthropic]"`
-from a clone, or `pip install "llm_eval_bench-0.4.0-py3-none-any.whl[anthropic]"`.
+from a clone, or `pip install "llm_eval_bench-0.5.0-py3-none-any.whl[anthropic]"`.
 
 ## Quick start
 
@@ -153,9 +153,9 @@ this has only been run against a stub judge, never a real model, so there is
 no agreement number here: [check the judge](docs/reference.md#checking-the-judge)
 with your own key before you rely on it.
 
-An example that errored, in the model or in a metric, counts as 0 for every
-metric. It stays in the denominator, so failures lower the mean instead of
-disappearing from it.
+An example counts as 0 for every metric if the model failed, and for the metric
+that failed otherwise. It stays in the denominator, so failures lower the mean
+instead of disappearing from it.
 
 ### Models
 
@@ -201,8 +201,8 @@ Two things guard a run:
   checked. Invalid patterns and the common exponential shapes, such as
   `(a+)+`, stop the run with exit code 2 and the file and line.
 - Every search runs in a helper process and is stopped after `--regex-timeout`
-  seconds (default 2). The example is then recorded as an error, counts as 0,
-  and the run goes on. This works the same on Linux, macOS and Windows.
+  seconds (default 2). The example is then recorded as an error, counts as 0
+  for this metric, and the run goes on. This works on Linux, macOS and Windows.
 
 The helper process costs time. Measured on one machine (Intel Core Ultra 9
 185H, Linux, Python 3.12), per search, with the limit on and off:
