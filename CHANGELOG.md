@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.0 - 2027-01-01
+
+### Scores change in this release
+
+To put an old report on the new rules, run `evalbench rescore`.
+
+- **A capital "A" at the end of a line is a label, not an article.** An output
+  such as "Answer: A" with an explanation on the next line lost its "A", so
+  `contains` scored 0 against "A", while "B", "C" and "D" scored 1. In the other
+  direction, "A" above "It rained." no longer equals "It rained.". "A dog barks"
+  and "Note: A dog barks" still lose the article.
+- **A contraction is one word.** "I'd pick B" contained the answer "D" and "I
+  don't know" contained "T"; both score 0 now. `contains` no longer finds the "I"
+  in "I'd" either. In the other direction, "don't" typed with a straight or a
+  curly apostrophe still equals the other. "Paris's" still contains "Paris".
+- **A comma after a grouped number ends the number.** "12,500, of whom 300 left"
+  did not contain "12500" and scores 1 now. In the other direction, "about 1,000,
+  or so" contained "1" and scores 0 now.
+- **The sign of an amount is kept.** "-$5" equalled "$5" and scores 0 now. In the
+  other direction, "$-5" equals "-$5". "$3-$5" is still a range.
+
+### Changes you may notice
+
+- Requests that were paid for but gave no output now count in the token usage: a
+  refusal of the model, and a judge reply that was refused, cut off or empty. The
+  totals in the reports were too low. These examples are still errors. In
+  `report.json`, `usage` of a refused example holds its tokens; it was null.
+
+### Fixed
+
+- The release workflow no longer fails at its last step when the release was
+  already published by hand. It leaves that release as it is and only adds the
+  files it lacks.
+
 ## 0.5.0 - 2027-01-01
 
 ### Scores change in this release

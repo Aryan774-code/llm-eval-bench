@@ -50,14 +50,14 @@ Each version is published on the
 wheel and a source archive. Download the wheel and install the file:
 
 ```bash
-pip install llm_eval_bench-0.5.0-py3-none-any.whl
+pip install llm_eval_bench-0.6.0-py3-none-any.whl
 ```
 
 Do not run `pip install llm-eval-bench`. This project is not published on PyPI,
 so that name there, now or later, is not this code.
 
 For the optional Claude adapter, add the extra: `pip install -e ".[anthropic]"`
-from a clone, or `pip install "llm_eval_bench-0.5.0-py3-none-any.whl[anthropic]"`.
+from a clone, or `pip install "llm_eval_bench-0.6.0-py3-none-any.whl[anthropic]"`.
 
 ## Quick start
 
@@ -229,20 +229,19 @@ documented rules, not as an independent benchmark.
 | `token_f1` | 25 | 25 |
 | `rouge_l` | 25 | 25 |
 
-Each case was worked out from the original definition (SQuAD token F1; Lin's
-ROUGE-L with equal weights) before the code was run on it, with the working in
-a comment.
+Each case was worked out in a comment from the original definition (SQuAD token
+F1; Lin's ROUGE-L with equal weights) before the code was run on it.
 
-| `exact_match` against a human judgement | Pairs | Agree in 0.2.0 | Agree in 0.3.0 |
-| --- | ---: | ---: | ---: |
-| Answer pairs that should or should not match | 77 | 71 | 74 |
+| `exact_match` agrees with a human judgement | Pairs | In 0.2.0 | In 0.3.0 to 0.5.0 | In 0.6.0 |
+| --- | ---: | ---: | ---: | ---: |
+| Answer pairs that should or should not match | 86 | 75 | 78 | 83 |
 
-44 of the pairs should match and 33 should not. The first measurement found six
-disagreements. Three were bugs and are fixed in 0.3.0 ("3.14" matched "3 14",
-".5" matched "5", "½" did not match "1/2"), so the 74 is a number after fixing
-what the set itself showed, not an independent one. The three that remain are
-limits: "U.S.A." does not match "USA", "1 000" does not match "1000", and
-"A is correct" matches "is correct".
+49 of the pairs should match and 37 should not. The set showed three bugs that
+were fixed in 0.3.0, such as "3.14" matching "3 14". Nine pairs were added with
+0.6.0, five of them for bugs fixed in it, such as "-$5" matching "$5". So the 83
+is a number after fixing what the set shows, not an independent one. The three
+that remain are limits: "U.S.A." does not match "USA", "1 000" does not match
+"1000", and "A is correct" matches "is correct".
 
 ## Tests
 
@@ -261,7 +260,7 @@ and tests that compare what `--json` prints with docs/integration.md.
 
 ## Stability
 
-The tool stays at 0.x. Inside 0.4.x these will not change: the JSON shapes
+The tool stays at 0.x. Inside 0.6.x these will not change: the JSON shapes
 printed by `--json` and written to `report.json`, the exit codes, the keys of a
 `command:` configuration and the `evaluate()` function, all as written in
 [docs/integration.md](docs/integration.md). Keys may be added. Everything else
@@ -281,11 +280,11 @@ and the scores themselves, which the changelog calls out when they move.
 - Punctuation is replaced by a space, so "U.S.A." is three tokens and does not
   equal "USA". Only the point of a plain decimal number is kept: "12.05.2024"
   and "10.30.15" are split at their points.
-- A hyphen or dash directly before a digit counts as a minus sign unless a
-  letter, digit or closing bracket precedes it. "pages 3 -5" is therefore read
-  as minus five.
-- Article removal is a rule of thumb. "A" at the start of an answer is taken as
-  an article when a word follows, so "A is correct" equals "is correct".
+- A hyphen or dash directly before a number, or an amount such as "$5", counts
+  as a minus sign unless a letter, digit or closing bracket precedes it. "pages
+  3 -5" is therefore read as minus five. "- $5" and "($5)" are not negative.
+- Article removal is a rule of thumb. "A" at the start of an answer is taken as an
+  article when a word follows on that line, so "A is correct" equals "is correct".
 - The digit-group rule only knows the comma. "1.000" (German style) is read as
   the decimal number one, and "1 000" as two numbers.
 - ROUGE-L is the sentence-level F1 variant with equal weights. It does not do
