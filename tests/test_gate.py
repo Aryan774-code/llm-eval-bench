@@ -107,7 +107,7 @@ def test_errors_count_against_the_threshold(tmp_path: Path, capsys: pytest.Captu
     assert run_with_errors(tmp_path, "--fail-under", "regex_match=0.9") == 3
     out = capsys.readouterr().out
     assert "FAIL  regex_match 0.666667 (minimum 0.9)" in out
-    assert "note: 1 of 3 examples errored and count as 0" in out
+    assert "note: 1 of 3 examples errored; their missing scores count as 0" in out
 
 
 def test_errors_fail_the_run_even_when_the_threshold_is_met(tmp_path: Path):

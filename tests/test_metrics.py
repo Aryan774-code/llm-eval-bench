@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from evalbench.metrics import (
@@ -210,3 +212,61 @@ def test_an_empty_reference_only_matches_an_empty_prediction():
     for metric in (exact_match, token_f1, rouge_l):
         assert metric(" ", "") == 1.0
         assert metric("the", "") == metric("!!!", "") == 0.0
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        ("**The Eiffel Tower**", "Eiffel Tower"),
+        ("*The Eiffel Tower*", "Eiffel Tower"),
+        ("__The Eiffel Tower__", "Eiffel Tower"),
+        ("The **Eiffel Tower**", "Eiffel Tower"),
+        ("**The** Eiffel Tower", "Eiffel Tower"),
+        ('**"The Eiffel Tower"**', "Eiffel Tower"),
+        ("It is **the Eiffel Tower**.", "it is Eiffel Tower"),
+        ("**Yes.** A dog", "yes dog"),
+        ("**An** apple", "an apple"),
+        ("state-of-the-art", "state of the art"),
+        ("state\u2011of\u2011the\u2011art", "state of the art"),
+        ("out-of-the-box", "Out of the box"),
+        ("cat-and-a-half", "cat and a half"),
+    ],
+)
+def test_emphasis_and_hyphens_do_not_hide_an_article(prediction: str, reference: str) -> None:
+    for metric in (exact_match, contains, token_f1, rouge_l):
+        assert metric(prediction, reference) == 1.0, metric.__name__
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        ("**A** is correct", "A"),  # a label in bold, not an article
+        ("Plan **A** is best", "A"),
+        ("The answer is **A**", "A"),
+        ("Vitamin-A-rich food", "A"),
+    ],
+)
+def test_an_emphasised_label_is_not_an_article(prediction: str, reference: str) -> None:
+    assert contains(prediction, reference) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        ("**The Louvre**", "Eiffel Tower"),
+        ("A-level", "level"),
+        ("3-a-2", "3 2"),
+        ("x-a-y", "x y"),
+        ("2*a cats", "2 cats"),
+    ],
+)
+def test_emphasis_and_hyphens_do_not_make_wrong_answers_equal(
+    prediction: str, reference: str
+) -> None:
+    assert exact_match(prediction, reference) == 0.0
+
+
+def test_long_runs_of_emphasis_are_fast() -> None:
+    started = time.perf_counter()
+    normalize("*" * 200_000 + " " + "_a" * 50_000 + "-a" * 50_000)
+    assert time.perf_counter() - started < 5
