@@ -172,8 +172,9 @@ def _parse_item(record: Any, where: str) -> CalibrationItem:
     if isinstance(label, bool) or not isinstance(label, int) or not SCALE_MIN <= label <= SCALE_MAX:
         raise DatasetError(f"{where}: 'label' must be an integer from {SCALE_MIN} to {SCALE_MAX}")
     note = record.get("note", "")
+    item_id = record.get("id")
     return CalibrationItem(
-        id=str(record.get("id", where.rsplit(":", 1)[-1])),
+        id=where.rsplit(":", 1)[-1] if item_id is None else str(item_id),
         input=record["input"],
         expected=tuple(references),
         answer=record["answer"],

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -287,6 +288,7 @@ INPUT_PLACEHOLDER = "{input}"
 DEFAULT_COMMAND_TIMEOUT = 60.0
 #: Most characters of a failed command's standard error that are kept in an error.
 _STDERR_TAIL = 300
+_ERROR_FILENAME_EXCED_RANGE = 206  # Windows: a command line over 32,767 characters
 _COMMAND_KEYS = frozenset(
     {"name", "argv", "input", "timeout_seconds", "json_path", "cwd", "env", "ok_exit_codes"}
 )
@@ -566,6 +568,12 @@ class CommandModel:
                 f"'{self.program}' did not finish within {self.timeout_seconds:g} s and was stopped"
             ) from None
         except (OSError, ValueError) as exc:
+            if self.input_mode == "argument" and _is_too_long(exc):
+                raise ModelError(
+                    f"the input is too long for the command line of '{self.program}' "
+                    f"({len(prompt)} characters); set \"input\": \"stdin\" in the configuration "
+                    "if the program can read it from standard input"
+                ) from exc
             # ValueError: an argument the system cannot pass. The arguments are
             # not printed: they hold the input.
             raise ModelError(f"'{self.program}' could not be started ({type(exc).__name__})") from exc
@@ -602,6 +610,16 @@ class CommandModel:
                 ) from None
         wanted = " or ".join(f"'{'.'.join(path)}'" for path in self.json_paths)
         raise ModelError(f"the JSON output of '{self.program}' has no {wanted}")
+
+
+def _is_too_long(error: Exception) -> bool:
+    """True if a program was not started because its arguments are too long.
+
+    Windows reports that as a file that was not found, with a number of its own.
+    """
+    return getattr(error, "errno", None) == errno.E2BIG or (
+        getattr(error, "winerror", None) == _ERROR_FILENAME_EXCED_RANGE
+    )
 
 
 def build_model(

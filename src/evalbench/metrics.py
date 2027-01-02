@@ -21,14 +21,18 @@ Text metrics compare *normalised* text:
   holds the word "Paris";
 * the English articles "a", "an" and "the" are removed, but only where they are
   used as articles: in front of another word. Markdown emphasis around them does
-  not matter ("**The Louvre**"), and the one in "state-of-the-art" counts too.
+  not matter ("**The Louvre**"), and the one in "state-of-the-art" counts too;
+* "=", "≈", the "~" of "~5", the degree sign and the percent sign are words of their own,
+  so "x=5" equals "x = 5", "100°C" equals "100 °C" and both hold the number. The
+  dollar signs of a formula ("$42$") and the tags <b>, <i> and the like are markup.
 
-Three rules keep wrong answers from comparing equal. The minus sign of a
+These rules keep wrong answers from comparing equal. The minus sign of a
 negative number is kept, whichever dash it was typed with, also in front of a
-currency ("-$5", "-US$5", "-USD 5"). A letter that only looks like an article is kept: the "A"
-in "Vitamin A", "Plan A", "U.S.A.", "A B" and "**A** is correct", and an "A" at
-the end of a line. And a reference made up only of articles or punctuation (the operator
-"%") is compared without removing them.
+currency ("-$5", "-US$5", "-USD 5"). So are the percent sign behind a number, the
+slash of a fraction and the "#" of "C#". A letter that only looks like an article is
+kept: the "A" in "Vitamin A", "Plan A", "U.S.A.", "A B", "A and B", "A is correct" and
+"**A** wins", and an "A" at the end of a line. And a reference made up only of articles
+or punctuation (the operator "%") is compared without removing them.
 """
 
 from __future__ import annotations
@@ -66,6 +70,18 @@ _HYPHENATED_ARTICLE_RE = re.compile(
     r"(?<=[^\W\d_]{2}[-\u2010\u2011])(?P<article>a|an|the)[-\u2010\u2011](?=[^\W\d_]{2})",
     re.IGNORECASE,
 )
+# Words that never follow the article "a", so the "a" in front of them is a label:
+# "A and B", "A is larger", "A because ...". Most start with a vowel, where the
+# article would be "an". Not here: words that are nouns as well ("a can", "a will") and
+# those of "a for loop", "a NOR gate" or "a VS Code window". "A to-do" and "a has-been" are
+# articles.
+_AFTER_LABEL_RE = re.compile(
+    r"""[*_"'(\[\u2018\u201c]*+
+        (?:(?:is|are|was|were|has|had|have|does|did)(?:n['\u2019]t)?
+           |and|or|but|because|than|as|at|if|in|of|on|also|only|alone|equals|versus)
+        (?![\w'\u2019]|[-\u2010\u2011]\w)""",
+    re.IGNORECASE | re.VERBOSE,
+)
 _OPENING = "\"'([\u2018\u201c"
 _CLOSING = "\"')]\u2019\u201d*_"
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -88,8 +104,8 @@ _CURRENCY_CODE = (
     "usd|eur|gbp|jpy|cny|inr|chf|cad|aud|nzd|sek|nok|dkk|pln|czk|huf|ils|krw|brl|mxn|zar|"
     "sgd|hkd|twd|thb|idr|myr|vnd|aed|sar|egp|ngn|kes|uah|rub"
 )
-# A dash directly before a number, but not inside "2024-12" or "covid-19".
-_NEGATIVE_RE = re.compile(rf"(?<![\w)\]])[{_DASHES}](?=\.?\d)")
+# A dash directly before a number, but not inside "2024-12", "covid-19" or "50%-60%".
+_NEGATIVE_RE = re.compile(rf"(?<![\w)\]%\u00b0])[{_DASHES}](?=\.?\d)")
 # A dash directly before an amount: "-$5", "-us$5", "-\u20ac 500", "-usd 5". Not inside
 # "$3-$5", "3\u20ac-\u20ac5" or "sub-us$5", and not the bullet of "- $5".
 _NEGATIVE_AMOUNT_RE = re.compile(
@@ -122,17 +138,61 @@ _FRACTION_SLASH = "\u2044"
 _FRACTION_RE = re.compile(
     rf"(?<=\d)(?=[\u00bc-\u00be\u2150-\u215e\u2189]|[{_RAISED_DIGITS}]+{_FRACTION_SLASH})"
 )
-# The exponent of "10²", "x³", "10⁻³", "2ⁿ" and "(a+b)²". NFKC would write "102".
-# Not a charge ("Ca²⁺"), an ordinal ("2ⁿᵈ") or an isotope ("²³⁵U"): those are written
-# "Ca2+", "2nd" and "235U".
+# The exponent of "10²", "x³", "10⁻³", "2ⁿ", "(a+b)²", "[a+b]²" and "|x|²", also of a letter
+# with an accent on it or of a letter or number in emphasis ("*x*²", "**10**²"), whose
+# closing marks are dropped. NFKC would write "102". Not a charge ("Ca²⁺"), an ordinal
+# ("2ⁿᵈ") or an isotope ("²³⁵U"): those are written "Ca2+", "2nd" and "235U".
 _EXPONENT_RE = re.compile(
-    rf"(?<=[\w)])(?<![{_RAISED_DIGITS}\u207f\u2071])([\u207a\u207b]?[{_RAISED_DIGITS}\u207f\u2071]++)"
+    rf"(?:(?:(?<=\d)|(?<=[*_][^\W\d_]))[*_]{{1,3}}+|(?<=[\w)\]}}|\u0300-\u036f]))"
+    rf"(?<![{_RAISED_DIGITS}\u207f\u2071])([\u207a\u207b]?[{_RAISED_DIGITS}\u207f\u2071]++)"
     rf"(?![\u207a\u207b{_FRACTION_SLASH}\u02b0-\u02b8\u02e1-\u02e3\u1d2c-\u1d6a\u1d9b-\u1dbf])"
 )
 # "m²" and "m^2" are also typed "m2": units of length, and the second of "m/s²".
 _UNIT_POWER_RE = re.compile(
     r"(?<![^\W\d])([mcdk\u03bc]?m|in|ft|yd|mi|s)\^([23])(?!\d|\.\d)"
 )
+# "x^{2}" and "10^{-3}", as in a formula, for "x^2" and "10^-3".
+_BRACED_EXPONENT_RE = re.compile(rf"\^\{{([{_DASHES}]?\w+)\}}")
+# The dollar signs around a formula: "$42$", "$$x = 5$$". As in Pandoc, nothing blank may
+# stand inside next to them, so "$5 and $10" are two amounts. Nor may plain words
+# stand inside, as in "$5 or even 10$", unless there is a command such as "\frac".
+_FORMULA_RE = re.compile(
+    r"(?<![\w$\\])(\${1,2}+)(?!\s)"
+    r"(?=[^$\\\n]*+(?:\\|\$))(?:(?=[^$\\\n]*+\\)|(?![^$\n]*?\s[^\W\d_]{2}))"
+    r"([^$\n]++)(?<!\s)\1(?![\w$])"
+)
+# HTML emphasis, read like that of Markdown if the tag is closed somewhere. "a<b>c" is not.
+_EMPHASIS_TAGS = ("b", "strong", "i", "em", "u", "mark", "code")
+_LINE_BREAK_TAG_RE = re.compile(r"<br\s{0,9}/?>", re.IGNORECASE)
+# Comparisons typed with two characters. "x != 5" must not lose its "!", nor ">=5" its ">".
+_NOT_EQUAL_RE = re.compile(r"!=+")
+_AT_MOST_RE = re.compile(r"<=(?![=>])")
+_AT_LEAST_RE = re.compile(r"(?<![=>-])>=(?![=>])")
+# Symbols that are words of their own, with a blank around them or without: "x=5", "==",
+# "≈5", "~5" and "~$5". Not the "=" of "+=", "=>" and the like, nor strikethrough.
+_SYMBOL_RE = re.compile(
+    rf"(?<![{_DASHES}<>!=+*/%&^|:])=++(?![<>])|\u2248|(?<!~)~(?=[{_CURRENCY}]?\.?\d)"
+)
+# A bar at the edge of a word, as in "|42|". The one in "yes|no" stays.
+_BAR_RE = re.compile(r"(?<![\w)])\||\|(?![\w(])")
+# "100°C", "100 °C" and "100° C". In "60° C) 90°" the "C" is a label.
+_BEFORE_DEGREE_RE = re.compile(r"(?<=\d)(?=\u00b0)|(?<=\u00b0)(?=\d)")
+_DEGREE_UNIT_RE = re.compile(r"\u00b0[^\S\r\n]{1,3}([cf])(?![\w)])")
+# "50%", "50 %", "50\\%", "50 percent" and "a 50-percent share".
+_PERCENT_RE = re.compile(
+    r"(?<=\d)[^\S\r\n]{0,3}(?:\\?([%\u2030])|[-\u2010\u2011]?(?:per[ ]?cent|pct)(?!\w))"
+)
+# The first number of "50-60%" and "50 to 60%", which are also written "50%-60%".
+_PERCENT_RANGE_RE = re.compile(
+    rf"(?<![\w.,])(\d++(?:\.\d++)?+)(?=(?:[{_DASHES}]|\sto\s)\d++(?:\.\d++)?+ %)"
+)
+# The slash of "3/4" and "3 / 4", which is not "3-4". Not that of a date ("01/02/2027") or
+# a season ("2026/27"), which are also written with hyphens.
+_RATIO_RE = re.compile(
+    r"(?<![\w./])(?<!/\s)\d{1,3}+(?:\.\d++)?+\s?(/)\s?\d++(?:\.\d++)?+(?!\s?/\s?\d|\.\d)"
+)
+# Punctuation that belongs to what stands in front of it: "50 %" and "C#". Not "#1".
+_KEPT_MARK_RE = re.compile(r"(?<=\d )[%\u2030]|(?<=(?<!\w)[a-z])#(?![\w#])")
 
 
 class MetricError(ValueError):
@@ -163,6 +223,8 @@ def _strip_articles(text: str) -> str:
         # best"), and so is a letter emphasised on its own ("**A** is correct") or
         # at the end of a line ("Answer: A" above an explanation).
         letter = match["article"]
+        if letter in "Aa" and _AFTER_LABEL_RE.match(text, match.end()):
+            return match[0]
         if letter == "A" and (
             _LINE_BREAK_RE.search(match["space"]) or not _starts_sentence(text, match.start())
         ):
@@ -184,6 +246,34 @@ def _sign_amount(match: re.Match[str]) -> str:
     return f"{_MINUS_SIGN}{match['currency']}"
 
 
+def _drop_markup(text: str) -> str:
+    """Write HTML emphasis and the dollar signs of a formula as Markdown emphasis."""
+    if "<" in text:
+        lowered = text.lower()
+        for tag in _EMPHASIS_TAGS:
+            if f"</{tag}>" in lowered:
+                text = re.sub(f"</?{tag}>", "**", text, flags=re.IGNORECASE)
+        text = _LINE_BREAK_TAG_RE.sub("\n", text)
+    return _FORMULA_RE.sub(r"*\2*", text) if "$" in text else text
+
+
+def _space_percent(match: re.Match[str]) -> str:
+    """Set the percent sign apart, but leave the dash of "50%-60%" at it: that is no minus."""
+    following = match.string[match.end() : match.end() + 1]
+    return f" {match[1] or '%'}" + ("" if following in _DASHES else " ")
+
+
+def _space_symbols(text: str) -> str:
+    """Make "=", "≈", "~", the degree and the percent sign words of their own."""
+    text = _NOT_EQUAL_RE.sub("\u2260", text)
+    text = _AT_LEAST_RE.sub("\u2265", _AT_MOST_RE.sub("\u2264", text))
+    text = _BAR_RE.sub(" | ", _SYMBOL_RE.sub(r" \g<0> ", text))
+    text = _DEGREE_UNIT_RE.sub("\u00b0\\1", text)
+    text = _BEFORE_DEGREE_RE.sub(" ", text)
+    text = _PERCENT_RE.sub(_space_percent, text)
+    return _PERCENT_RANGE_RE.sub(r"\1 %", text)
+
+
 def _fold(text: str, *, articles: bool = False) -> str:
     """Unify Unicode forms and case, and mark the minus of negative numbers.
 
@@ -191,16 +281,17 @@ def _fold(text: str, *, articles: bool = False) -> str:
     done here, before case folding, because a capital "A" inside a sentence is
     kept as a label.
     """
-    text = _FRACTION_RE.sub(" ", _INVISIBLE_RE.sub("", text))
+    text = _drop_markup(_INVISIBLE_RE.sub("", text))
+    text = _FRACTION_RE.sub(" ", text)
     text = unicodedata.normalize("NFKC", _EXPONENT_RE.sub(r"^\1", text))
-    text = text.replace(_FRACTION_SLASH, "/")
+    text = _BRACED_EXPONENT_RE.sub(r"^\1", text.replace(_FRACTION_SLASH, "/"))
     if articles:
         text = _strip_articles(text)
     # Case folding can undo the normal form ("ẞ" to "ss" is fine, but some
     # folds produce decomposed letters), so normalise once more afterwards.
     text = unicodedata.normalize("NFKC", text.casefold())
     text = _GROUPED_NUMBER_RE.sub(lambda match: match[0].replace(",", ""), text)
-    text = _UNIT_POWER_RE.sub(r"\1\2", text)
+    text = _space_symbols(_UNIT_POWER_RE.sub(r"\1\2", text))
     text = _NEGATIVE_RE.sub(_MINUS_SIGN, text)
     text = _NEGATIVE_AMOUNT_RE.sub(_sign_amount, text)
     text = _MINUS_AFTER_CURRENCY_RE.sub(rf"{_MINUS_SIGN}\1", text)
@@ -217,10 +308,17 @@ def _is_punctuation(char: str) -> bool:
 
 
 def _strip_punctuation(text: str) -> str:
-    """Replace punctuation by spaces, keeping decimal points and the apostrophe of "don't"."""
+    """Replace punctuation by spaces, but not where it is part of a number or a word.
+
+    Kept are decimal points, the apostrophe of "don't", the percent sign behind a
+    number, the slash of a fraction (as a word of its own) and the "#" of "C#".
+    """
     text = _CONTRACTION_RE.sub("'", text)
+    text = _RATIO_RE.sub(lambda match: " / ".join(re.split(r"\s?/\s?", match[0])), text)
     kept = {match.start(1) for match in _DECIMAL_POINT_RE.finditer(text)}
-    kept.update(match.start() for match in _CONTRACTION_RE.finditer(text))
+    kept.update(match.start(1) for match in _RATIO_RE.finditer(text))
+    for pattern in (_CONTRACTION_RE, _KEPT_MARK_RE):
+        kept.update(match.start() for match in pattern.finditer(text))
     return "".join(
         " " if _is_punctuation(char) and place not in kept else char
         for place, char in enumerate(text)
@@ -281,10 +379,31 @@ def contains(prediction: str, reference: str) -> float:
     if not needle:
         return 0.0
     width = len(needle)
+    label = _may_start_with_label(reference, needle)
     for start in range(len(haystack) - width + 1):
-        if haystack[start : start + width] == needle:
+        if haystack[start : start + width] == needle and not (
+            label and start and _is_letter(haystack[start - 1]) and haystack[start - 1] not in "as"
+        ):
             return 1.0
     return 0.0
+
+
+def _is_letter(token: str) -> bool:
+    return len(token) == 1 and token.isalpha()
+
+
+def _may_start_with_label(reference: str, needle: Sequence[str]) -> bool:
+    """True if "A" was removed from the start of a reference that names another letter.
+
+    "A beats B" may be about the labels A and B. Without its "A" it would be found
+    in "C beats B", so the letter in front of a match has to be looked at. The "s" of
+    "Ann's" is not a label.
+    """
+    return (
+        needle[0] != "a"
+        and any(_is_letter(token) for token in needle)
+        and _tokens_with_articles(reference)[:1] == ["a"]
+    )
 
 
 # Limits of the regular expression guard. See :func:`compile_pattern`.
