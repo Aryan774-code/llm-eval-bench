@@ -18,6 +18,7 @@ from reference_cases import (
     FIXED_IN_0_3_0,
     FIXED_IN_0_6_0,
     FIXED_IN_0_6_1,
+    FIXED_IN_0_6_2,
     KNOWN_DISAGREEMENTS,
     NORMALISATION_PAIRS,
     ROUGE_L_CASES,
@@ -71,7 +72,7 @@ def test_exact_match_on_the_normalisation_pairs(
 def test_known_disagreements_are_pairs_of_the_table():
     pairs = {pair[:2] for pair in NORMALISATION_PAIRS}
     assert set(KNOWN_DISAGREEMENTS) <= pairs
-    fixed = set(FIXED_IN_0_3_0) | set(FIXED_IN_0_6_0) | set(FIXED_IN_0_6_1)
+    fixed = {*FIXED_IN_0_3_0, *FIXED_IN_0_6_0, *FIXED_IN_0_6_1, *FIXED_IN_0_6_2}
     assert fixed <= pairs
     assert not fixed & set(KNOWN_DISAGREEMENTS)
 
@@ -94,10 +95,12 @@ def test_the_readme_quotes_the_measured_numbers():
         agreeing, total = numbers[name]
         assert re.search(rf"`{name}` \| {total} \| {agreeing} \|", readme), name
     agreeing, total = numbers["normalisation"]
-    in_0_6_0 = agreeing - len(FIXED_IN_0_6_1)
+    in_0_6_1 = agreeing - len(FIXED_IN_0_6_2)
+    in_0_6_0 = in_0_6_1 - len(FIXED_IN_0_6_1)
     in_0_3_0 = in_0_6_0 - len(FIXED_IN_0_6_0)
     in_0_2_0 = in_0_3_0 - len(FIXED_IN_0_3_0)
-    assert f"| {total} | {in_0_2_0} | {in_0_3_0} | {in_0_6_0} | {agreeing} |" in readme
+    measured = (total, in_0_2_0, in_0_3_0, in_0_6_0, in_0_6_1, agreeing)
+    assert f"| {' | '.join(str(number) for number in measured)} |" in readme
     should = sum(1 for _, _, should_match in NORMALISATION_PAIRS if should_match)
     assert f"{should} of the pairs should match and {total - should} should not" in readme
     assert "synthetic" in readme

@@ -402,6 +402,29 @@ def test_a_nul_character_in_the_question_is_an_error_not_a_crash(fake: Path):
         command(fake, "echo", "{input}").generate("a\x00b")
 
 
+def test_a_question_too_long_for_the_command_line_says_what_to_do(fake: Path):
+    question = "long question " * 300_000  # over the limit of Windows, Linux and macOS
+    with pytest.raises(ModelError) as caught:
+        command(fake, "argv", "{input}").generate(question)
+    message = str(caught.value)
+    assert "the input is too long for the command line" in message
+    assert '"input": "stdin"' in message and "4200000 characters" in message
+    assert "long question" not in message
+    answer = command(fake, "stdin", input_mode="stdin").generate(question)
+    assert answer == f"read: {question}".strip()
+
+
+def test_another_problem_at_the_start_is_not_called_too_long(
+    fake: Path, monkeypatch: pytest.MonkeyPatch
+):
+    def refuse(*_args: object, **_options: object) -> None:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Program, "run", refuse)
+    with pytest.raises(ModelError, match=r"could not be started \(PermissionError\)"):
+        command(fake, "echo", "{input}").generate("hi")
+
+
 def test_extra_environment_and_working_folder(fake: Path, tmp_path: Path):
     folder = tmp_path / "workdir"
     folder.mkdir()
