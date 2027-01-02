@@ -59,7 +59,7 @@ Real output of that command:
 ```json
 {
   "schema_version": 1,
-  "evalbench_version": "0.6.1",
+  "evalbench_version": "0.6.2",
   "model": "rule",
   "dataset": "examples/qa_sample.jsonl",
   "metrics": [
@@ -240,7 +240,7 @@ Real output:
   "schema_version": 1,
   "command": "compare",
   "old": {
-    "evalbench_version": "0.6.1",
+    "evalbench_version": "0.6.2",
     "model": "echo",
     "dataset": "examples/qa_sample.jsonl",
     "metrics": [
@@ -251,7 +251,7 @@ Real output:
     "errors": 0
   },
   "new": {
-    "evalbench_version": "0.6.1",
+    "evalbench_version": "0.6.2",
     "model": "rule",
     "dataset": "examples/qa_sample.jsonl",
     "metrics": [
@@ -474,7 +474,7 @@ evalbench run --dataset examples/qa_sample.jsonl --model rule:examples/rules.jso
 | `dry_run` | boolean | `true`. |
 | `judge_model` | string | The model that would be asked. |
 | `examples` | integer | Examples to judge. |
-| `cached` | integer | Of those, how many already have a verdict in the cache. For `run` this is 0: the answers do not exist yet. |
+| `cached` | integer | Of those, how many already have a verdict in the cache. For `run` this is 0, because the answers do not exist yet, unless `--resume` finds saved ones. |
 | `calls` | integer | Requests that will be sent if every reply is a valid verdict. |
 | `max_calls_with_retries` | integer | `calls` times two: each request may be repeated once. |
 | `budget` | integer or null | `--judge-budget`. |
