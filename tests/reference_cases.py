@@ -212,6 +212,8 @@ NORMALISATION_PAIRS: list[tuple[str, str, bool]] = [
     ("$3-$5", "$3 - $5", True),  # a range, not a sign
     ("1,000, 2,000", "1000, 2000", True),  # a comma after a number; missed until 0.6.0
     ("The\nLouvre", "Louvre", True),  # an article before a line break
+    ("10\u2079", "10^9", True),  # a raised exponent; missed until 0.6.1
+    ("m\u00b2", "m2", True),  # square metres, as they are often typed
     ("don\u2019t", "don't", True),
     # --- should not match ---------------------------------------------------
     ("Paris", "London", False),
@@ -250,6 +252,9 @@ NORMALISATION_PAIRS: list[tuple[str, str, bool]] = [
     ("A\nIt rained.", "It rained.", False),  # a label on its own line; matched until 0.6.0
     ("I'd", "I, D", False),  # a contraction is not two words; matched until 0.6.0
     ("1,000, 2,000", "1, 2", False),
+    ("-US$5", "US$5", False),  # letters before the currency sign; matched until 0.6.1
+    ("-\u20ac 500", "\u20ac 500", False),  # a space after it; matched until 0.6.1
+    ("10\u00b2", "102", False),  # ten squared; matched until 0.6.1
     ("C++", "C", False),  # "+" is a symbol, not punctuation, and is kept
 ]
 
@@ -277,4 +282,12 @@ FIXED_IN_0_6_0: list[tuple[str, str]] = [
     ("-$5", "$5"),
     ("A\nIt rained.", "It rained."),
     ("I'd", "I, D"),
+]
+
+# Added with 0.6.1; all earlier rules got these wrong as well.
+FIXED_IN_0_6_1: list[tuple[str, str]] = [
+    ("10\u2079", "10^9"),
+    ("-US$5", "US$5"),
+    ("-\u20ac 500", "\u20ac 500"),
+    ("10\u00b2", "102"),
 ]

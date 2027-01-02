@@ -619,6 +619,44 @@ def test_rescore_rejects_bad_input(tmp_path: Path, capsys: pytest.CaptureFixture
     assert "choose another folder" in capsys.readouterr().err
 
 
+def _report(tmp_path: Path, expected: str, error: str | None = None) -> Path:
+    rows = [
+        {"id": "a", "input": "q", "expected": ["Paris"], "output": "Paris", "scores": {}, "error": None},
+        {"id": "b", "input": "q", "expected": ["x", expected], "output": "" if error else "x",
+         "scores": {}, "error": error},
+    ]
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"model": "m", "metrics": ["contains"], "results": rows}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("pattern", "message"),
+    [("C++(a", "invalid regular expression"), ("(a+)+", "regular expression")],
+)
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_rescore_checks_every_pattern_before_it_writes_anything(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], pattern: str, message: str, extra: list[str]
+):
+    """`run` stopped with exit code 2; `rescore` wrote a report with errors in it."""
+    report = _report(tmp_path, pattern)
+    assert main(["rescore", str(report), "--metrics", "regex_match", *extra]) == 2
+    streams = capsys.readouterr()
+    assert "error: report.json: example 'b': regex_match: " in streams.err
+    assert message in streams.err and streams.out == ""
+    assert not (tmp_path / "rescored").exists()
+
+
+def test_rescore_with_patterns_that_are_fine_or_not_used(tmp_path: Path):
+    report = _report(tmp_path, r"^\d+$")
+    assert main(["rescore", str(report), "--metrics", "regex_match"]) == 0
+    report = _report(tmp_path, "C++(a")
+    assert main(["rescore", str(report), "--metrics", "contains"]) == 0
+    # The model failed on "b", so nothing is scored with its pattern.
+    report = _report(tmp_path, "C++(a", error="ModelError: down")
+    assert main(["rescore", str(report), "--metrics", "regex_match"]) == 1
+
+
 # --- running as a module ----------------------------------------------------
 
 

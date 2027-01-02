@@ -357,6 +357,38 @@ def test_the_sign_of_an_amount_is_kept(currency: str, dash: str) -> None:
         assert exact_match(f"{currency}{dash}{amount}", negative) == 1.0
 
 
+@pytest.mark.parametrize("dash", ["-", "\u2013", "\u2212"])
+@pytest.mark.parametrize(
+    ("positive", "after_currency"),
+    [
+        ("US${}", "US${}{}"), ("R${}", "R${}{}"), ("hk${}", "hk${}{}"),  # letters and a sign
+        ("\u20ac {}", "\u20ac {}{}"), ("$ {}", "$ {}{}"), ("US$\u00a0{}", "US$ {}{}"),
+        ("USD {}", "USD {}{}"), ("eur {}", "EUR {}{}"),  # currency codes
+    ],
+)
+def test_the_sign_of_an_amount_with_letters_or_a_space_is_kept(
+    dash: str, positive: str, after_currency: str
+) -> None:
+    for number in ("5", "5.50", ".5", "1,000"):
+        amount = positive.format(number)
+        assert exact_match(f"{dash}{amount}", amount) == 0.0
+        assert contains(f"a change of {dash}{amount} a day", amount) == 0.0
+        assert exact_match(f"{dash}{amount}", f"-{amount}") == 1.0
+        assert exact_match(after_currency.format(dash, number), f"-{amount}") == 1.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "sub-US$5", "US$3-US$5", "US$3\u2013US$5", "USD 3-USD 5", "- US$5", "- USD 5",
+        "- \u20ac 5", "(loss)-US$5", "sub-USD 5", "-try 5", "EUR/USD-USD 5", "a -b 5",
+    ],
+)
+def test_a_dash_near_letters_or_a_space_can_still_be_punctuation(text: str) -> None:
+    assert contains(text, text.split("-")[-1].split("\u2013")[-1]) == 1.0
+    assert normalize(text) == normalize(text.replace("-", " ").replace("\u2013", " "))
+
+
 @pytest.mark.parametrize(
     "text", ["$3-$5", "$3\u2013$5", "3\u20ac-\u20ac5", "- $5", "US-$5", "(loss)-$5"]
 )

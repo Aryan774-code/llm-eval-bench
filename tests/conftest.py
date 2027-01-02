@@ -45,22 +45,26 @@ def fake_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[s
     """Install a fake executable, written in Python, on ``PATH`` under a given name.
 
     Returns a function ``(name, python_source) -> path``. On Windows the
-    program is a ``.cmd`` file that starts the script, elsewhere a script with
-    a ``#!`` line; either way it is found by name like an installed tool.
+    program is an ``.exe`` made the way pip makes one for an installed tool,
+    elsewhere a script with a ``#!`` line; either way it is found by name.
     """
     bin_dir = tmp_path / "fake-bin"
     bin_dir.mkdir()
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
 
     def install(name: str, source: str) -> Path:
-        script = bin_dir / f"{name}_fake.py"
-        script.write_text(source, encoding="utf-8")
         if os.name == "nt":
-            program = bin_dir / f"{name}.cmd"
-            program.write_text(
-                f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8"
-            )
+            scripts = pytest.importorskip("pip._vendor.distlib.scripts")
+            source_dir = tmp_path / "fake-src"
+            source_dir.mkdir(exist_ok=True)
+            (source_dir / f"{name}.py").write_text(f"#!python\n{source}", encoding="utf-8")
+            maker = scripts.ScriptMaker(str(source_dir), str(bin_dir), add_launchers=True)
+            maker.executable = sys.executable
+            maker.make(f"{name}.py")
+            program = bin_dir / f"{name}.exe"
         else:
+            script = bin_dir / f"{name}_fake.py"
+            script.write_text(source, encoding="utf-8")
             program = bin_dir / name
             program.write_text(
                 f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8"

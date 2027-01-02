@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import textwrap
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
 from evalbench.cli import main
+from evalbench.dataset import Example
+from evalbench.metrics import resolve_metrics
 from evalbench.models import CommandModel, ModelError, build_model
+from evalbench.program import Program, ProgramStoppedError
+from evalbench.runner import ExampleResult, run_eval
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -148,13 +155,241 @@ def test_other_exit_codes_can_be_accepted(fake: Path):
 
 
 def test_a_command_that_runs_too_long_is_stopped(fake: Path):
-    import time
-
     model = command(fake, "sleep", "{input}", timeout_seconds=0.5)
     started = time.perf_counter()
     with pytest.raises(ModelError, match="did not finish within 0.5 s"):
         model.generate("x")
     assert time.perf_counter() - started < 10
+
+
+# A program that starts a second one. The second one writes to the file "beat"
+# again and again until the file "quit" is there, or for 40 seconds.
+PARENT = textwrap.dedent(
+    """
+    import subprocess, sys, time
+    mode, folder = sys.argv[1], sys.argv[2]
+    helper = (
+        "import pathlib, sys, time\\n"
+        "folder, end = pathlib.Path(sys.argv[1]), time.monotonic() + 40\\n"
+        "while time.monotonic() < end and not (folder / 'quit').exists():\\n"
+        "    (folder / 'beat').write_text(str(time.monotonic()))\\n"
+        "    time.sleep(0.05)\\n"
+        "print('helper done', flush=True)\\n"
+    )
+    own = {} if mode != "detach" else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    child = subprocess.Popen([sys.executable, "-c", helper, folder], **own)
+    print("parent done", flush=True)
+    if mode == "wait":
+        child.wait()
+    """
+)
+
+
+@pytest.fixture
+def parent(tmp_path: Path) -> Iterator[Callable[..., CommandModel]]:
+    """A command model of the program above. Its helpers are told to end after the test."""
+    script, folder = tmp_path / "parent.py", tmp_path / "helper"
+    script.write_text(PARENT, encoding="utf-8")
+    folder.mkdir()
+
+    def build(mode: str, timeout: float) -> CommandModel:
+        return command(script, mode, str(folder), "{input}", timeout_seconds=timeout)
+
+    yield build
+    (folder / "quit").touch()
+
+
+def beats(tmp_path: Path) -> bool:
+    """Whether the helper is still at work: its file changes within two seconds."""
+    path = tmp_path / "helper" / "beat"
+    before = path.read_text(encoding="utf-8") if path.exists() else ""
+    for _ in range(20):
+        time.sleep(0.1)
+        if path.exists() and path.read_text(encoding="utf-8") != before:
+            return True
+    return False
+
+
+def test_the_time_limit_ends_what_the_program_started(
+    tmp_path: Path, parent: Callable[..., CommandModel]
+):
+    """The second program held the output open, so the run lasted as long as it did."""
+    started = time.perf_counter()
+    with pytest.raises(ModelError, match="did not finish within 3 s and was stopped"):
+        parent("wait", 3).generate("x")
+    assert time.perf_counter() - started < 20  # the helper takes 40
+    assert (tmp_path / "helper" / "beat").exists()
+    assert not beats(tmp_path)
+
+
+def test_the_time_limit_holds_when_only_a_helper_is_left(parent: Callable[..., CommandModel]):
+    started = time.perf_counter()
+    with pytest.raises(ModelError, match="did not finish within 3 s"):
+        parent("leave", 3).generate("x")
+    assert time.perf_counter() - started < 20
+
+
+def test_a_helper_left_behind_by_a_program_that_ends_well_is_not_touched(
+    tmp_path: Path, parent: Callable[..., CommandModel]
+):
+    assert parent("detach", 30).generate("x") == "parent done"
+    assert beats(tmp_path)
+
+
+def test_the_output_is_read_until_a_helper_lets_go_of_it(
+    tmp_path: Path, parent: Callable[..., CommandModel]
+):
+    timer = threading.Timer(1.0, (tmp_path / "helper" / "quit").touch)
+    timer.start()
+    assert parent("leave", 30).generate("x").splitlines() == ["parent done", "helper done"]
+    timer.join()
+
+
+def test_an_interrupted_run_ends_its_programs(
+    tmp_path: Path, parent: Callable[..., CommandModel]
+):
+    model = parent("wait", 30)
+    saved: list[ExampleResult] = []
+
+    def on_complete(result: ExampleResult) -> None:
+        saved.append(result)
+        if len(saved) == 1:
+            give_up = time.monotonic() + 20
+            while not (tmp_path / "helper" / "beat").exists() and time.monotonic() < give_up:
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+
+    examples = [
+        Example(id=str(number), input=text, expected=("x",))
+        for number, text in enumerate(["first", "slow", "never started"])
+    ]
+    run_program = model.generate
+
+    def generate(prompt: str) -> str:
+        return "x" if prompt == "first" else run_program(prompt)
+
+    model.generate = generate  # type: ignore[method-assign]
+    started = time.perf_counter()
+    with pytest.raises(KeyboardInterrupt):
+        run_eval(
+            examples, model, resolve_metrics(["exact_match"]), concurrency=1,
+            on_complete=on_complete,
+        )
+    assert time.perf_counter() - started < 20
+    assert [(result.id, result.error) for result in saved] == [
+        ("0", None),
+        ("1", f"ModelError: '{sys.executable}' was stopped because the run was interrupted"),
+    ]
+    assert not beats(tmp_path)
+
+
+def test_a_model_can_be_used_again_after_it_was_stopped(
+    fake: Path, parent: Callable[..., CommandModel]
+):
+    model = parent("wait", 30)
+    timer = threading.Timer(1.0, model.stop)
+    timer.start()
+    with pytest.raises(ModelError, match="was stopped because the run was interrupted"):
+        model.generate("x")
+    timer.join()
+    model.stop()  # nothing is running
+    again = command(fake, "echo", "{input}")
+    again.stop()
+    assert again.generate("hi") == "answer: hi"
+
+
+def test_a_program_that_was_stopped_before_it_started_is_not_started():
+    program = Program()
+    program.stop()
+    with pytest.raises(ProgramStoppedError):
+        program.run([sys.executable, "-c", "print(1)"], stdin=None, timeout=30)
+
+
+def test_long_input_and_output_do_not_block_each_other(fake: Path):
+    text = "0123456789abcdef" * 65536  # 1 MB, more than any pipe holds
+    assert command(fake, "stdin", input_mode="stdin").generate(text) == f"read: {text}"
+    # A program does not have to read its input.
+    assert command(fake, "echo", "ok", input_mode="stdin").generate(text) == "answer: ok"
+
+
+# --- batch files on Windows --------------------------------------------------
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="only Windows has batch files")
+#: Would write a file if cmd.exe read it as part of a command line.
+HOSTILE = "hi&echo.x>PWNED.txt"
+
+
+@pytest.fixture
+def batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A folder on PATH, which is also the current one, with batch files."""
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    for name in ("lower.cmd", "UPPER.CMD", "mixed.Bat"):
+        (folder / name).write_text("@echo off\r\nfindstr .\r\n", encoding="utf-8")
+    monkeypatch.chdir(folder)
+    monkeypatch.setenv("PATH", str(folder) + os.pathsep + os.environ.get("PATH", ""))
+    return folder
+
+
+@windows_only
+@pytest.mark.parametrize(
+    "program",
+    ["lower.cmd", "lower", "LOWER.CmD", "UPPER", "upper.cmd", "mixed", "mixed.BAT", "./lower.cmd",
+     "{folder}/lower.cmd", "{folder}/mixed", "./lower.cmd.", "./lower.cmd "],
+)
+def test_a_batch_file_does_not_get_the_question_as_an_argument(batch: Path, program: str):
+    """cmd.exe ran the part of a question after an ampersand as a command."""
+    with pytest.raises(ModelError) as raised:
+        CommandModel([program.format(folder=batch), "{input}", "--last"]).generate(HOSTILE)
+    assert not (batch / "PWNED.txt").exists()
+    if not program.endswith((".", " ")):  # Python may not find these two, which is as good
+        message = str(raised.value)
+        assert "is the batch file" in message
+        assert '"input": "stdin"' in message and ".exe" in message and "python -m" in message
+
+
+@windows_only
+def test_a_batch_file_found_through_cwd_or_env_is_refused_too(batch: Path, tmp_path: Path):
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (other / "hidden.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    with pytest.raises(ModelError, match="is the batch file"):
+        CommandModel(["./hidden.cmd", "{input}"], cwd=other)
+    with pytest.raises(ModelError, match="is the batch file"):
+        CommandModel(["hidden", "{input}"], env={"PATH": str(other)})
+
+
+@windows_only
+@pytest.mark.parametrize("program", ["lower.cmd", "UPPER", "./mixed.bat"])
+def test_a_batch_file_may_read_the_question_from_standard_input(batch: Path, program: str):
+    model = CommandModel([program], input_mode="stdin")
+    assert model.generate(HOSTILE) == HOSTILE
+    assert not (batch / "PWNED.txt").exists()
+
+
+@windows_only
+def test_cli_refuses_a_batch_file_before_anything_is_started(
+    batch: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    (tmp_path / "qa.jsonl").write_text(
+        json.dumps({"id": "a", "input": HOSTILE, "expected": "x"}) + "\n", encoding="utf-8"
+    )
+    (tmp_path / "batch.json").write_text('{"argv": ["lower", "{input}"]}', encoding="utf-8")
+    code = main([
+        "run", "--dataset", str(tmp_path / "qa.jsonl"), "--out-dir", str(tmp_path / "out"),
+        "--model", f"command:{tmp_path / 'batch.json'}",
+    ])
+    assert code == 2
+    assert "is the batch file" in capsys.readouterr().err
+    assert not (batch / "PWNED.txt").exists() and not (tmp_path / "out" / "report.json").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="elsewhere the name of a program means nothing")
+def test_a_program_called_cmd_is_an_ordinary_program_elsewhere(tmp_path: Path):
+    program = tmp_path / "tool.cmd"
+    program.write_text('#!/bin/sh\nprintf "%s" "$1"\n', encoding="utf-8")
+    program.chmod(0o755)
+    assert CommandModel([str(program), "{input}"]).generate(HOSTILE) == HOSTILE
 
 
 def test_output_that_is_not_utf8_is_an_error(fake: Path):

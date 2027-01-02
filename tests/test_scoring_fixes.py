@@ -74,6 +74,67 @@ def test_a_dash_inside_a_range_is_not_a_minus_sign():
     assert normalize("covid\u201319") == normalize("covid-19") == "covid 19"
 
 
+# --- exponents --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raised", "typed", "glued"),
+    [
+        ("10\u00b2", "10^2", "102"),
+        ("10\u2079", "10^9", "109"),
+        ("10\u00b2\u00b3", "10^23", "1023"),
+        ("1.5 x 10\u207b\u00b3", "1.5 x 10^-3", "1.5 x 10-3"),
+        ("3.5\u00b2", "3.5^2", "3.52"),
+        ("1,000\u00b2", "1000^2", "10002"),
+        ("\uff11\uff10\u00b2", "10^2", "102"),
+        ("10\u200b\u00b2", "10^2", "102"),  # an invisible character between the two
+        ("2\u00b3 = 8", "2^3 = 8", "23 = 8"),
+        ("x\u00b2 + y\u00b2", "x^2 + y^2", "x2 + y2"),
+        ("E = mc\u00b2", "E = mc^2", "E = mc2"),
+        ("2\u207f", "2^n", "2n"),
+        ("(a+b)\u00b2", "(a+b)^2", "(a+b)2"),
+        ("x\u2081\u00b2", "x1^2", "x12"),
+        ("50\u00b9 people", "50^1 people", "501 people"),  # a footnote mark
+    ],
+)
+def test_a_raised_number_is_an_exponent_and_not_a_digit_of_the_number(
+    raised: str, typed: str, glued: str
+):
+    assert exact_match(raised, typed) == 1.0
+    assert exact_match(raised, glued) == exact_match(glued, raised) == 0.0
+    assert contains(f"The result is {raised}.", typed) == 1.0
+    assert contains(f"The result is {raised}.", glued) == 0.0
+
+
+@pytest.mark.parametrize("unit", ["m", "km", "cm", "mm", "\u00b5m", "in", "ft", "yd", "mi", "M"])
+def test_square_and_cubic_units_are_equal_however_they_are_typed(unit: str):
+    for raised, digit in (("\u00b2", "2"), ("\u00b3", "3")):
+        for number in ("50 ", "50"):
+            written = [f"{number}{unit}{power}" for power in (raised, digit, f"^{digit}")]
+            assert exact_match(written[0], written[1]) == 1.0
+            assert exact_match(written[0], written[2]) == 1.0
+    assert exact_match("9.8 m/s\u00b2", "9.8 m/s^2") == exact_match("9.8 m/s\u00b2", "9.8 m/s2") == 1.0
+
+
+@pytest.mark.parametrize(
+    ("raised", "typed"),
+    [
+        ("CO\u2082", "CO2"), ("H\u2082O", "H2O"),  # lowered digits
+        ("\u00bd", "1/2"), ("1\u00bd", "1 1/2"), ("\u00b9\u2044\u2082", "1/2"),  # fractions
+        ("Ca\u00b2\u207a", "Ca2+"), ("Na\u207a", "Na+"),  # charges
+        ("1\u02e2\u1d57", "1st"), ("2\u207f\u1d48", "2nd"), ("1\u00ba", "1o"),  # ordinals
+        ("\u00b2\u00b3\u2075U", "235U"), ("\u00b9 See below", "1 See below"),  # nothing in front
+        ("50 m\u00b2", "50 m2"), ("20 km\u00b3", "20 km3"),
+    ],
+)
+def test_other_raised_and_lowered_characters_read_as_before(raised: str, typed: str):
+    assert exact_match(raised, typed) == exact_match(typed, raised) == 1.0
+
+
+def test_a_fraction_of_raised_and_lowered_digits_is_set_apart_from_its_number():
+    assert exact_match("1\u00b9\u2044\u2082", "1 1/2") == exact_match("1\u00b9\u2044\u2082", "1\u00bd") == 1.0
+
+
 # --- numbers and Unicode ----------------------------------------------------
 
 
