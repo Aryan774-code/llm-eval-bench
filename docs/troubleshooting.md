@@ -54,7 +54,8 @@ spaces around them inside quotes: `--metrics exact_match,token_f1`.
 With `--metrics regex_match`, every `expected` value is a regular expression.
 A plain answer such as `C++` or `(a)` is then a broken or different pattern;
 escape it (`C\+\+`) or use `exact_match` or `contains` for plain answers. In
-JSON a backslash is written twice: `"expected": "\\b42\\b"`.
+JSON a backslash is written twice: `"expected": "\\b42\\b"`. `rescore` checks the
+patterns in the report and names `report.json` instead of the dataset.
 
 ## `error: ... unsafe regular expression ...: a repeat inside a repeat ...`
 
@@ -105,6 +106,13 @@ send `Authorization: Bearer <key>`, older ones `x-api-key: <key>`.
 The first item of `argv` in a `command:` configuration is not an installed
 program. Install it in the same environment as evalbench, or write its full
 path. Nothing was run.
+
+## `error: ...: '...' is the batch file ...`
+
+On Windows, `cmd.exe` runs `.bat` and `.cmd` files and would read a question with
+`&` or `|` in it as a command. Set `"input": "stdin"` if the program can read the
+question from standard input. Otherwise start the program behind the batch file:
+its `.exe`, or `python -m` and the module. Nothing was run.
 
 ## Examples have errors such as `ModelError: 'docuquery' exited with code 2: ...`
 
@@ -171,9 +179,10 @@ of those rows, and `-` for each score that is missing.
 ## The scores differ from an older report of the same outputs
 
 The scoring rules changed in 0.2.0, in 0.3.0, (backticks only) in 0.4.0, in
-0.5.0 (articles next to Markdown emphasis or hyphens, and failed metrics) and in
+0.5.0 (articles next to Markdown emphasis or hyphens, and failed metrics), in
 0.6.0 (an "A" at the end of a line, contractions, a comma after a grouped number,
-negative amounts); the [changelog](../CHANGELOG.md) lists how. `evalbench compare` prints a note when
+negative amounts) and in 0.6.1 (negative amounts such as "-US$5" and "-€ 500",
+raised numbers such as "10²"); the [changelog](../CHANGELOG.md) lists how. `evalbench compare` prints a note when
 two reports come from different versions. Run `evalbench rescore` on the older
 report and compare the result.
 
