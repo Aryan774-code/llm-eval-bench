@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.6.1 - 2027-01-02
+
+### Scores change in this release
+
+To put an old report on the new rules, run `evalbench rescore`.
+
+- **The sign of an amount is kept with letters or a space.** "-US$5", "-R$5",
+  "-€ 500", "-$ 5" and "-USD 5" equalled the positive amount and score 0 against it
+  now. In the other direction, "US$-5" equals "-US$5", and "€ -500" equals "-€ 500".
+  "US$3-US$5" is still a range, and "- $5" and "sub-US$5" are not negative.
+- **A raised number is an exponent.** "10²" equalled "102" and "x²" equalled "x2";
+  both score 0 now. In the other direction, "10²" equals "10^2", "10⁻³" equals
+  "10^-3" and "9.8 m/s²" equals "9.8 m/s^2". Square and cubic units may still be
+  typed "m2" and "km3". "½", "CO₂" and "Ca²⁺" are read as before. A raised footnote mark
+  is read as an exponent: "50¹" no longer equals "501".
+
+### Security
+
+- **On Windows, a question could run a command.** If the program of a `command`
+  model was a `.cmd` or `.bat` file and got the question as an argument, `cmd.exe`
+  ran the part of a question after an `&`. This combination is refused now with exit
+  code 2, before anything is started. Set `"input": "stdin"`, or start the `.exe` or
+  `python -m` instead. Batch files that read standard input work as before.
+
+### Changes you may notice
+
+- `timeout_seconds` of a `command` model ends the program together with the
+  processes it started. Before, they lived on, and on Windows the run waited for
+  them: a limit of 1 second could take as long as the program wanted.
+- Ctrl-C ends the programs of a `command` model that are running. Their examples are
+  saved as errors, and `--resume` runs them again. Requests to Claude in flight
+  still finish and are saved.
+- `evalbench rescore` with `regex_match` checks every pattern first, as `run` does. An
+  invalid or refused pattern is exit code 2 and nothing is written. Before, it wrote
+  a report with errors in it and returned 1.
+
 ## 0.6.0 - 2027-01-01
 
 ### Scores change in this release
