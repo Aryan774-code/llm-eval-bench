@@ -6,7 +6,7 @@ from Python. See docs/integration.md.
 
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 __all__ = ["SCHEMA_VERSION", "__version__", "evaluate"]
 

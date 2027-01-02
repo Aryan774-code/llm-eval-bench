@@ -545,7 +545,9 @@ def run_eval(
 
     If the run is interrupted (``KeyboardInterrupt``), examples that have not
     started are cancelled, the ones in flight finish and are passed to
-    ``on_complete``, and the exception is raised again.
+    ``on_complete``, and the exception is raised again. A model with a ``stop``
+    method, such as the ``command`` model, is told to end what it is running;
+    those examples end with an error.
 
     Raises:
         ValueError: if ``concurrency`` is not positive.
@@ -590,10 +592,17 @@ def run_eval(
                 if on_complete is not None:
                     on_complete(result)
             report_in_order()
-    except BaseException:
+    except BaseException as exc:
         # Let the requests that are in flight finish and hand their results over
         # too: they were paid for. Examples that have not started are dropped.
-        pool.shutdown(wait=True, cancel_futures=True)
+        pool.shutdown(wait=False, cancel_futures=True)
+        stop = getattr(model, "stop", None)
+        if isinstance(exc, KeyboardInterrupt) and callable(stop):
+            # A program may run for hours. Asked again in case one was just starting.
+            while in_flight := [future for future in futures if not future.done()]:
+                stop()
+                wait(in_flight, timeout=0.5)
+        pool.shutdown(wait=True)
         for future, index in futures.items():
             if index in done or future.cancelled() or future.exception() is not None:
                 continue

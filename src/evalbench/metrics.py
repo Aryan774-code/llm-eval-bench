@@ -11,6 +11,8 @@ Text metrics compare *normalised* text:
 * zero-width and other invisible format characters are removed;
 * the commas of a grouped number are removed, so "1,000" equals "1000";
 * a fraction typed as one character equals the typed-out one: "½" and "1/2";
+* a raised number is an exponent: "10²" equals "10^2", not "102". Units of length
+  and seconds may also be typed without the sign: "m²", "m^2" and "m2" are equal;
 * punctuation is removed and whitespace collapsed, except the decimal point of
   a number: "3.14" stays one token, and ".5" is read as "0.5". The backtick of
   Markdown code counts as punctuation;
@@ -23,7 +25,7 @@ Text metrics compare *normalised* text:
 
 Three rules keep wrong answers from comparing equal. The minus sign of a
 negative number is kept, whichever dash it was typed with, also in front of a
-currency sign ("-$5"). A letter that only looks like an article is kept: the "A"
+currency ("-$5", "-US$5", "-USD 5"). A letter that only looks like an article is kept: the "A"
 in "Vitamin A", "Plan A", "U.S.A.", "A B" and "**A** is correct", and an "A" at
 the end of a line. And a reference made up only of articles or punctuation (the operator
 "%") is compared without removing them.
@@ -77,16 +79,27 @@ _CONTRACTION_RE = re.compile(
 # Hyphen-like characters that people and models type for a minus sign: the
 # hyphen, the Unicode hyphens and dashes (U+2010 to U+2015) and the minus sign.
 _DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+# A currency sign, perhaps with letters in front: "$", "us$", "r$", "hk$".
 _CURRENCY = "$\u00a2-\u00a5\u20a0-\u20cf"
-# A dash directly before a number, but not inside "2024-12" or "covid-19"; or
-# before an amount such as "$5", but not inside "$3-$5" or "3\u20ac-\u20ac5".
-_NEGATIVE_RE = re.compile(
-    rf"(?<![\w)\]])[{_DASHES}](?=\.?\d)|(?<![\w)\]{_CURRENCY}])[{_DASHES}](?=[{_CURRENCY}]\.?\d)"
+_CURRENCY_SIGN = rf"[a-z]{{0,3}}[{_CURRENCY}]"
+# Common currency codes, written before the number as in "usd 5". Codes that are
+# English words, such as "try" and "all", are not here.
+_CURRENCY_CODE = (
+    "usd|eur|gbp|jpy|cny|inr|chf|cad|aud|nzd|sek|nok|dkk|pln|czk|huf|ils|krw|brl|mxn|zar|"
+    "sgd|hkd|twd|thb|idr|myr|vnd|aed|sar|egp|ngn|kes|uah|rub"
+)
+# A dash directly before a number, but not inside "2024-12" or "covid-19".
+_NEGATIVE_RE = re.compile(rf"(?<![\w)\]])[{_DASHES}](?=\.?\d)")
+# A dash directly before an amount: "-$5", "-us$5", "-\u20ac 500", "-usd 5". Not inside
+# "$3-$5", "3\u20ac-\u20ac5" or "sub-us$5", and not the bullet of "- $5".
+_NEGATIVE_AMOUNT_RE = re.compile(
+    rf"(?<![\w)\]{_CURRENCY}])[{_DASHES}](?P<currency>{_CURRENCY_SIGN}|{_CURRENCY_CODE})"
+    r"(?P<space>[^\S\r\n]*)(?=\.?\d)"
 )
 # Not a punctuation character to Unicode, so it survives punctuation removal.
 _MINUS_SIGN = "\u2212"
 # "$-5", which is written "-$5" as well.
-_MINUS_AFTER_CURRENCY_RE = re.compile(rf"(?<!\w)([{_CURRENCY}]){_MINUS_SIGN}(?=\.?\d)")
+_MINUS_AFTER_CURRENCY_RE = re.compile(rf"(?<!\w)({_CURRENCY_SIGN}){_MINUS_SIGN}(?=\.?\d)")
 # Invisible characters that models and copy-paste add: zero-width space,
 # non-joiner and joiner, direction marks, word joiner, byte order mark and the
 # soft hyphen.
@@ -101,10 +114,25 @@ _DECIMAL_POINT_RE = re.compile(r"(?<![\d.])\d+(\.)\d+(?!\d|\.\d)")
 # removed as punctuation and ".5" would equal "5".
 _LEADING_POINT_RE = re.compile(r"(?<![\w.])\.(?=\d+(?!\d|\.\d))")
 # "½" and its relatives. NFKC spells them with a fraction slash (U+2044), which
-# is read as the ordinary slash. A digit directly in front ("1½") is set apart
-# first, or NFKC would glue it to the numerator.
-_FRACTION_RE = re.compile("(?<=\\d)(?=[\u00bc-\u00be\u2150-\u215e\u2189])")
+# is read as the ordinary slash. A digit directly in front ("1½", also typed with
+# a raised 1, the slash and a lowered 2) is set apart first, or NFKC would glue it
+# to the numerator.
+_RAISED_DIGITS = "\u00b9\u00b2\u00b3\u2070\u2074-\u2079"
 _FRACTION_SLASH = "\u2044"
+_FRACTION_RE = re.compile(
+    rf"(?<=\d)(?=[\u00bc-\u00be\u2150-\u215e\u2189]|[{_RAISED_DIGITS}]+{_FRACTION_SLASH})"
+)
+# The exponent of "10²", "x³", "10⁻³", "2ⁿ" and "(a+b)²". NFKC would write "102".
+# Not a charge ("Ca²⁺"), an ordinal ("2ⁿᵈ") or an isotope ("²³⁵U"): those are written
+# "Ca2+", "2nd" and "235U".
+_EXPONENT_RE = re.compile(
+    rf"(?<=[\w)])(?<![{_RAISED_DIGITS}\u207f\u2071])([\u207a\u207b]?[{_RAISED_DIGITS}\u207f\u2071]++)"
+    rf"(?![\u207a\u207b{_FRACTION_SLASH}\u02b0-\u02b8\u02e1-\u02e3\u1d2c-\u1d6a\u1d9b-\u1dbf])"
+)
+# "m²" and "m^2" are also typed "m2": units of length, and the second of "m/s²".
+_UNIT_POWER_RE = re.compile(
+    r"(?<![^\W\d])([mcdk\u03bc]?m|in|ft|yd|mi|s)\^([23])(?!\d|\.\d)"
+)
 
 
 class MetricError(ValueError):
@@ -149,6 +177,13 @@ def _strip_articles(text: str) -> str:
     return _HYPHENATED_ARTICLE_RE.sub(replace_hyphenated, _ARTICLES_RE.sub(replace, text))
 
 
+def _sign_amount(match: re.Match[str]) -> str:
+    """Write "-$5" with the minus sign in front, and "-$ 5" like "$ -5"."""
+    if match["space"]:
+        return f"{match['currency']}{match['space']}{_MINUS_SIGN}"
+    return f"{_MINUS_SIGN}{match['currency']}"
+
+
 def _fold(text: str, *, articles: bool = False) -> str:
     """Unify Unicode forms and case, and mark the minus of negative numbers.
 
@@ -156,7 +191,8 @@ def _fold(text: str, *, articles: bool = False) -> str:
     done here, before case folding, because a capital "A" inside a sentence is
     kept as a label.
     """
-    text = _INVISIBLE_RE.sub("", unicodedata.normalize("NFKC", _FRACTION_RE.sub(" ", text)))
+    text = _FRACTION_RE.sub(" ", _INVISIBLE_RE.sub("", text))
+    text = unicodedata.normalize("NFKC", _EXPONENT_RE.sub(r"^\1", text))
     text = text.replace(_FRACTION_SLASH, "/")
     if articles:
         text = _strip_articles(text)
@@ -164,7 +200,9 @@ def _fold(text: str, *, articles: bool = False) -> str:
     # folds produce decomposed letters), so normalise once more afterwards.
     text = unicodedata.normalize("NFKC", text.casefold())
     text = _GROUPED_NUMBER_RE.sub(lambda match: match[0].replace(",", ""), text)
+    text = _UNIT_POWER_RE.sub(r"\1\2", text)
     text = _NEGATIVE_RE.sub(_MINUS_SIGN, text)
+    text = _NEGATIVE_AMOUNT_RE.sub(_sign_amount, text)
     text = _MINUS_AFTER_CURRENCY_RE.sub(rf"{_MINUS_SIGN}\1", text)
     return _LEADING_POINT_RE.sub("0.", text)
 

@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from evalbench.program import Program, ProgramStoppedError
+
 DEFAULT_MODEL = "claude-sonnet-5-6"
 MODEL_ENV_VAR = "EVALBENCH_MODEL"
 API_KEY_ENV_VAR = "ANTHROPIC_API_KEY"
@@ -338,6 +340,12 @@ def _as_answer(value: Any) -> str:
     raise ValueError("it is not a string, a number or a list of strings")
 
 
+def _is_batch_file(program: str) -> bool:
+    """Whether Windows would hand ``program``, the file that is started, to ``cmd.exe``."""
+    # Windows ignores dots and spaces at the end of a file name.
+    return os.name == "nt" and program.lower().rstrip(". ").endswith((".bat", ".cmd"))
+
+
 class CommandModel:
     """Runs a command once per example and reads the answer from its output.
 
@@ -347,10 +355,15 @@ class CommandModel:
     command's standard output with surrounding whitespace removed, or, with
     ``json_path``, one value of its JSON output.
 
+    On Windows a ``.bat`` or ``.cmd`` file is run by ``cmd.exe``, which reads
+    its arguments as a command line. Such a program is refused unless the
+    question goes to standard input.
+
     A command that exits with a code outside ``ok_exit_codes``, runs longer
     than ``timeout_seconds``, prints text that is not UTF-8, or prints JSON
     that lacks the path raises :class:`ModelError`, which the runner records
-    as the error of that example.
+    as the error of that example. At the time limit the command is ended
+    together with the processes it started.
     """
 
     def __init__(
@@ -413,6 +426,14 @@ class CommandModel:
         self._env = dict(env) if env else None
         self.program = argv[0]
         self.argv = (self._find_program(argv[0], source), *argv[1:])
+        if input_mode == "argument" and _is_batch_file(self.argv[0]):
+            raise ModelError(
+                f"{source}: '{argv[0]}' is the batch file {self.argv[0]}. Windows runs batch "
+                "files with cmd.exe, which would read a question that holds & or | as a "
+                'command; set "input": "stdin", or start the .exe or "python -m ..." instead'
+            )
+        self._lock = threading.Lock()
+        self._running: set[Program] = set()
         # What decides the outputs, for --resume. Values of 'env' can be secrets,
         # so only their names take part.
         self.fingerprint = hashlib.sha256(
@@ -501,6 +522,17 @@ class CommandModel:
             source=str(path),
         )
 
+    def stop(self) -> None:
+        """End the programs that are running now, with everything they started.
+
+        Their :meth:`generate` raises :class:`ModelError`. The model can be used
+        again afterwards. ``run_eval`` calls this when it is interrupted.
+        """
+        with self._lock:
+            running = list(self._running)
+        for program in running:
+            program.stop()
+
     def generate(self, prompt: str) -> str:
         """Run the command for ``prompt`` and return its answer."""
         if "\x00" in prompt:
@@ -514,18 +546,21 @@ class CommandModel:
             arguments = list(self.argv)
             stdin = prompt.encode("utf-8", errors="surrogatepass")
         environment = None if self._env is None else {**os.environ, **self._env}
+        program = Program()
+        with self._lock:
+            self._running.add(program)
         try:
-            finished = subprocess.run(  # an argument list, never a shell string
+            finished = program.run(
                 arguments,
-                input=stdin,
-                stdin=subprocess.DEVNULL if stdin is None else None,
-                capture_output=True,
+                stdin=stdin,
                 timeout=self.timeout_seconds,
                 cwd=self.cwd,
                 env=environment,
-                check=False,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+        except ProgramStoppedError:
+            raise ModelError(
+                f"'{self.program}' was stopped because the run was interrupted"
+            ) from None
         except subprocess.TimeoutExpired:
             raise ModelError(
                 f"'{self.program}' did not finish within {self.timeout_seconds:g} s and was stopped"
@@ -534,6 +569,9 @@ class CommandModel:
             # ValueError: an argument the system cannot pass. The arguments are
             # not printed: they hold the input.
             raise ModelError(f"'{self.program}' could not be started ({type(exc).__name__})") from exc
+        finally:
+            with self._lock:
+                self._running.discard(program)
         if finished.returncode not in self.ok_exit_codes:
             tail = finished.stderr.decode("utf-8", errors="replace").strip()[-_STDERR_TAIL:]
             raise ModelError(
