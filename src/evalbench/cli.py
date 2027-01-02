@@ -18,7 +18,7 @@ from evalbench.compare import (
     load_report,
     render_comparison,
 )
-from evalbench.dataset import DatasetError, load_jsonl
+from evalbench.dataset import DatasetError, Example, load_jsonl
 from evalbench.gate import ThresholdError, missed_thresholds, parse_thresholds
 from evalbench.judge import (
     DEFAULT_CACHE_DIR,
@@ -619,24 +619,31 @@ def _rescore(args: argparse.Namespace) -> int:
         judge = _build_judge(args, names)
         metrics: dict[str, Metric] = resolve_metrics(names, judge)
         thresholds = parse_thresholds(args.fail_under, list(metrics))
-        if judge is not None:
-            plan = judge.plan([
-                (result.input, result.output, result.expected)
-                for result in load_run(args.report)[1]
-                if not generation_failed(result)
-            ])
-            if args.judge_dry_run:
-                return _dry_run(plan, judge, "rescore", args.json)
-        if (out_dir / "report.json").resolve() == args.report.resolve():
+        same_folder = (out_dir / "report.json").resolve() == args.report.resolve()
+        if same_folder and not (judge is not None and args.judge_dry_run):
             raise OutputError(
                 "--out-dir is the folder of the report being rescored; "
                 "choose another folder so the original is kept"
             )
+        to_score = [
+            result for result in load_run(args.report)[1] if not generation_failed(result)
+        ]
+        validate_examples(
+            [Example(result.id, result.input, result.expected) for result in to_score],
+            list(metrics),
+            args.report.name,
+        )
+        if judge is not None:
+            plan = judge.plan([
+                (result.input, result.output, result.expected) for result in to_score
+            ])
+            if args.judge_dry_run:
+                return _dry_run(plan, judge, "rescore", args.json)
         check_output_dir(out_dir)
         if judge is not None:
             _announce(plan, judge)
         run = rescore_report(args.report, metrics, seed=args.seed, group_by=args.group_by)
-    except (ReportError, MetricError, ThresholdError, OutputError) as exc:
+    except (DatasetError, ReportError, MetricError, ThresholdError, OutputError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_BAD_INPUT
     return _finish(run, out_dir, thresholds, command="rescore", as_json=args.json)

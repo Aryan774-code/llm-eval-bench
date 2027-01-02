@@ -40,7 +40,11 @@ by the official SDK when you select that model.
   Tests check both with the real SDK against a local stub.
 - **Shell injection through a dataset.** The `command` model starts its
   program with an argument list and no shell, so a question is one argument
-  whatever it contains.
+  whatever it contains. On Windows a `.bat` or `.cmd` file always runs in
+  `cmd.exe`, which reads its arguments as a command line. Up to 0.6.0 a question
+  could run a command that way. Such a program is now refused unless the question
+  goes to its standard input. A program that is itself a shell (`sh -c`,
+  `cmd /c`) is your choice and is not refused.
 - **Instructions hidden in an answer that is being judged.** The `llm_judge`
   metric sends the question, the references and the answer as one JSON object
   and tells the judge that they are data. This lowers the risk; it does not

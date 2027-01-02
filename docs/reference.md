@@ -98,6 +98,8 @@ Scores the outputs stored in a `report.json` again, without calling a model.
 | `--judge-dry-run` | off | Print how many judge requests would be sent, send nothing, write nothing and exit with 0. |
 | `--base-url URL` | `ANTHROPIC_BASE_URL`, then the SDK's default | Address of the Messages API for the judge. See [Claude through another address](integration.md#claude-through-another-address). |
 
+With `regex_match`, every pattern is checked first, as in `run`. If one is
+invalid or refused, the command stops with exit code 2 and writes nothing.
 Examples whose model call failed have no output and stay errors. Examples
 whose scoring failed, for example at the regex time limit, are scored again.
 If the report's metrics include `llm_judge` and `--metrics` is not given, the
@@ -127,7 +129,8 @@ Shows what changed between two `report.json` files.
 - An example is improved if a score rose and none fell, regressed in the
   reverse case, and mixed if both happened.
 - When the reports were written by different versions, a note says so: scoring
-  rules changed in 0.2.0, 0.3.0, 0.4.0, 0.5.0 and 0.6.0 (see the [changelog](../CHANGELOG.md)).
+  rules changed in 0.2.0, 0.3.0, 0.4.0, 0.5.0, 0.6.0 and 0.6.1 (see the
+  [changelog](../CHANGELOG.md)).
   Run `rescore` on the older report first to score both the same way.
 - Reports written by 0.1.0 can be read.
 
@@ -169,9 +172,9 @@ Prints the metric names, one per line.
 | --- | --- |
 | `0` | Clean run, all thresholds met. For `compare`: the comparison was printed. |
 | `1` | A partial result: at least one example errored, in the model or in a metric. Any thresholds were still met. For `calibrate`: at least one item got no verdict. |
-| `2` | Bad usage or bad input: wrong arguments, an unreadable or invalid input file, a refused regex pattern, a command model whose program is not installed, a missing key, or an unusable `--out-dir`. Nothing was sent to a model. |
+| `2` | Bad usage or bad input: wrong arguments, an unreadable or invalid input file, a refused regex pattern, a command model whose program is not installed or is a batch file that would get the question as an argument, a missing key, or an unusable `--out-dir`. Nothing was sent to a model. |
 | `3` | A `--fail-under` threshold was missed, whether or not examples errored. |
-| `130` | The run was interrupted with Ctrl-C. The finished results are in `results.jsonl`. |
+| `130` | The run was interrupted with Ctrl-C. Programs of a `command` model were ended. The finished results are in `results.jsonl`. |
 
 ## Settings
 
@@ -264,10 +267,12 @@ time, and scores what it prints. The file is JSON:
   question is one argument whatever it contains: quotes, `$(...)`, `;`, `%VAR%`
   and line breaks are passed through as text. A question that starts with `-`
   can still be read as an option by the program itself, so put `--` before
-  `{input}` if the program supports it.
+  `{input}` if the program supports it. If the program you name is itself a
+  shell, such as `sh -c` or `cmd /c`, it does read the question as a command.
 - **Checked first.** The program is looked up on `PATH` (or at the path given)
   before the run. If it is not there, or the file has an unknown key or a wrong
-  value, the command stops with exit code 2.
+  value, or the program is a Windows batch file that would get the question as an
+  argument, the command stops with exit code 2.
 - **Failures are example errors.** A non-zero exit code, a timeout, output
   that is not UTF-8 or not JSON, and a missing `json_path` are recorded as the
   error of that example, with the last 300 characters of the program's
@@ -276,11 +281,19 @@ time, and scores what it prints. The file is JSON:
 - **The output** has leading and trailing whitespace removed. A `json_path`
   value may be a string, a number, a boolean or a list of strings, which is
   joined with line breaks. An object or `null` is an error.
-- **Stopping.** At the timeout the program is killed. Processes it started
-  itself may survive it. The whole output of a run is read into memory.
+- **Stopping.** At the timeout the program and the processes it started are
+  killed, and the run goes on a moment later. Ctrl-C does the same to the programs
+  that are running. Two kinds of process can survive: one that moved to a session
+  of its own on Linux or macOS, and on Windows one whose parent has already ended.
+- **Processes left behind.** If the program ends by itself, what it leaves running
+  is not touched. If such a process still holds the standard output or error, the
+  run waits for it, up to the timeout, because more output may come.
+- The whole output of a run is read into memory.
 - **On Windows** a program installed by pip is an `.exe` and works as on other
-  systems. A `.cmd` or `.bat` file is run by `cmd.exe`, which has its own
-  quoting rules; prefer the `.exe` or `python -m`.
+  systems. A `.cmd` or `.bat` file is run by `cmd.exe`, which would read a question
+  such as `hi & del x` as a command. So a batch file is refused when the question is
+  an argument, also if it is found through `PATH`. Set `"input": "stdin"`, or start
+  the `.exe` or `python -m` instead.
 - `--resume` checks that the configuration is the one the saved results were
   made with. `--system`, `--max-tokens` and `--base-url` are not passed on.
 
@@ -317,6 +330,13 @@ has an `error` and stays in the denominator of the mean.
   groups of exactly three digits count; "1,2" stays two numbers. A comma after
   the number is punctuation: "1,000, 2,000" equals "1000, 2000".
 - A fraction typed as one character equals the typed-out one: "½" and "1/2".
+- A raised number behind a letter, a digit or a closing bracket is an exponent and
+  equals the one typed with "^": "10²" equals "10^2" and "10⁻³" equals "10^-3".
+  "10²" does not equal "102", and "x²" does not equal "x2". Units of length and
+  seconds are often typed without a sign, so "m²", "m^2" and "m2" are equal, and
+  so are "m/s²" and "m/s2". A raised footnote mark is read as an exponent
+  too: "50¹" equals neither "50" nor "501". Lowered digits, charges and ordinals
+  are read as plain text: "CO₂" equals "CO2", "Ca²⁺" equals "Ca2+".
 - Punctuation is replaced by a space and whitespace is collapsed. The backtick
   counts as punctuation, so the Markdown in "run `make test`" does not stick to
   the words.
@@ -334,8 +354,11 @@ Four rules stop wrong answers from comparing equal:
 - The minus sign of a negative number is kept, so "-5" does not match "5". A
   hyphen, an en dash, an em dash and the Unicode minus sign all count, so "–5"
   equals "-5". The sign of an amount is kept too: "-$5" and "$-5" are equal and
-  do not match "$5". The dash in "$3-$5" is a range, and "- $5" with a space and
-  "($5)" are not read as negative.
+  do not match "$5". Up to three letters may stand before the currency sign, and a
+  space after it: "-US$5" equals "US$-5", and "-€ 500" equals "€ -500". Common
+  currency codes before the number count as well: "-USD 5" equals "USD -5". The
+  dash in "$3-$5", "US$3-US$5" and "sub-US$5" is not a sign, and "- $5" with a space
+  after the dash and "($5)" are not read as negative.
 - The decimal point of a number is kept, so "3.14" is one token: it does not
   equal "3 14", it earns nothing against "3.15", and `contains` does not find
   "3" in it. ".5" is read as "0.5". A number with two points ("12.05.2024") is
@@ -364,8 +387,9 @@ Python's regex engine backtracks, so some patterns take time that grows
 exponentially with the output.
 
 **The check before the run.** With `--metrics regex_match`, every pattern in
-the dataset is compiled and checked before the first model call. The run stops
-with exit code 2, naming the file and line, if a pattern:
+the dataset is compiled and checked before the first model call. `rescore` checks
+the patterns in the report in the same way. The command stops with exit code 2,
+naming the file, the line (in a dataset) and the example, if a pattern:
 
 - is not a valid regular expression;
 - is longer than 1000 characters;
@@ -523,7 +547,9 @@ into place, so a failed write leaves an earlier report intact.
   of an example whose input changed is replaced.
 - Without `--resume`, a run starts from nothing and replaces `results.jsonl`.
 - After Ctrl-C, requests that are already in flight are allowed to finish
-  (at most `--concurrency` of them) and are saved. The exit code is 130.
+  (at most `--concurrency` of them) and are saved. The programs of a `command`
+  model are ended instead; `--resume` runs those examples again. The exit code is
+  130.
 - A last line that was cut off when the process was killed is ignored.
 
 The progress lines look like `[3/500] q3: ok (2.1 s)` and go to stderr.
@@ -536,10 +562,11 @@ The modules, in the order a run uses them:
 | --- | --- |
 | `evalbench.dataset` | `load_jsonl(path, limit=None)` returns `Example` objects. Raises `DatasetError`. |
 | `evalbench` | `evaluate(dataset, model, metrics=...)`: a whole run in one call. See [integration.md](integration.md#from-python). |
-| `evalbench.models` | The `Model` protocol (`name`, `generate(prompt)`), `EchoModel`, `RuleModel`, `AnthropicModel`, `CommandModel`, `build_model(spec)`. A model may also offer `generate_detailed(prompt)` returning a `Generation` (text, stop reason, truncated flag, token counts). |
+| `evalbench.models` | The `Model` protocol (`name`, `generate(prompt)`), `EchoModel`, `RuleModel`, `AnthropicModel`, `CommandModel`, `build_model(spec)`. A model may also offer `generate_detailed(prompt)` returning a `Generation` (text, stop reason, truncated flag, token counts), and `stop()`, which is called when a run is interrupted. |
 | `evalbench.judge` | `Judge(backend, model=..., rubric=None, cache_dir=..., budget=None)` with `grade(question, answer, references)`, and `AnthropicJudgeBackend(model, base_url=None)`. Raises `JudgeError`. |
 | `evalbench.calibration` | `load_calibration(path=None)`, `calibrate(items, judge)`. |
 | `evalbench.metrics` | The five text metric functions `(prediction, reference) -> float`, `resolve_metrics(names, judge=None)`, `normalize(text)`, `set_regex_timeout(seconds)`. Raises `MetricError`. |
+| `evalbench.program` | Runs the program of a `command` model with its time limit. |
 | `evalbench.regex_worker` | The helper processes behind the regex time limit. |
 | `evalbench.runner` | `run_eval(examples, model, metrics, concurrency=4, ...)` returns a `RunResult`. `on_complete` is called as each example finishes; `completed` takes results to reuse. |
 | `evalbench.bootstrap` | `bootstrap_means(scores, confidence=0.95, resamples=1000, seed=0)`. |

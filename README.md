@@ -50,14 +50,14 @@ Each version is published on the
 wheel and a source archive. Download the wheel and install the file:
 
 ```bash
-pip install llm_eval_bench-0.6.0-py3-none-any.whl
+pip install llm_eval_bench-0.6.1-py3-none-any.whl
 ```
 
 Do not run `pip install llm-eval-bench`. This project is not published on PyPI,
 so that name there, now or later, is not this code.
 
 For the optional Claude adapter, add the extra: `pip install -e ".[anthropic]"`
-from a clone, or `pip install "llm_eval_bench-0.6.0-py3-none-any.whl[anthropic]"`.
+from a clone, or `pip install "llm_eval_bench-0.6.1-py3-none-any.whl[anthropic]"`.
 
 ## Quick start
 
@@ -140,7 +140,7 @@ references; each metric takes the best score over them.
 The text metrics compare normalised text: case and Unicode forms are folded,
 invisible characters and punctuation are removed, "1,000" equals "1000", and
 the articles "a", "an" and "the" are removed in front of a word. The minus sign
-of "-5" and the decimal point of "3.14" are kept. The full rules are in the
+of "-5", the decimal point of "3.14" and the exponent of "10²" are kept. The full rules are in the
 [reference](docs/reference.md#how-text-is-normalised).
 
 A sixth metric, `llm_judge`, is optional and off by default. It asks Claude to
@@ -232,16 +232,16 @@ documented rules, not as an independent benchmark.
 Each case was worked out in a comment from the original definition (SQuAD token
 F1; Lin's ROUGE-L with equal weights) before the code was run on it.
 
-| `exact_match` agrees with a human judgement | Pairs | In 0.2.0 | In 0.3.0 to 0.5.0 | In 0.6.0 |
-| --- | ---: | ---: | ---: | ---: |
-| Answer pairs that should or should not match | 86 | 75 | 78 | 83 |
+| `exact_match` agrees with a human judgement | Pairs | In 0.2.0 | In 0.3.0 to 0.5.0 | In 0.6.0 | In 0.6.1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Answer pairs that should or should not match | 91 | 76 | 79 | 84 | 88 |
 
-49 of the pairs should match and 37 should not. The set showed three bugs that
+51 of the pairs should match and 40 should not. The set showed three bugs that
 were fixed in 0.3.0, such as "3.14" matching "3 14". Nine pairs were added with
-0.6.0, five of them for bugs fixed in it, such as "-$5" matching "$5". So the 83
-is a number after fixing what the set shows, not an independent one. The three
-that remain are limits: "U.S.A." does not match "USA", "1 000" does not match
-"1000", and "A is correct" matches "is correct".
+0.6.0 and five with 0.6.1, nine of them for bugs fixed in those versions, such as
+"-$5" matching "$5". So the 88 is a number after fixing what the set shows, not
+an independent one. The three that remain are limits: "U.S.A." does not match
+"USA", "1 000" does not match "1000", and "A is correct" matches "is correct".
 
 ## Tests
 
@@ -280,9 +280,10 @@ and the scores themselves, which the changelog calls out when they move.
 - Punctuation is replaced by a space, so "U.S.A." is three tokens and does not
   equal "USA". Only the point of a plain decimal number is kept: "12.05.2024"
   and "10.30.15" are split at their points.
-- A hyphen or dash directly before a number, or an amount such as "$5", counts
-  as a minus sign unless a letter, digit or closing bracket precedes it. "pages
-  3 -5" is therefore read as minus five. "- $5" and "($5)" are not negative.
+- A dash directly before a number or an amount ("$5", "US$5", "USD 5") is a minus
+  sign unless a letter, digit or closing bracket precedes it, so "pages 3 -5" holds
+  minus five. "- $5", "($5)" and "-kr 5" are not read as negative.
+- A raised footnote mark is read as an exponent: "50¹" equals "50^1", not "50".
 - Article removal is a rule of thumb. "A" at the start of an answer is taken as an
   article when a word follows on that line, so "A is correct" equals "is correct".
 - The digit-group rule only knows the comma. "1.000" (German style) is read as

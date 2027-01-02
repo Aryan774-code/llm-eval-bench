@@ -40,7 +40,7 @@ everything else.
 | --- | --- | --- | --- |
 | `0` | success | Everything ran and every `--fail-under` threshold was met. | yes |
 | `1` | partial result | The command finished, but at least one example has an `error`; its missing scores count as 0. For `calibrate`: at least one item got no verdict. | yes |
-| `2` | bad usage or input error | A mistyped option, an unreadable or invalid file, a refused pattern, a missing program or key, an unusable `--out-dir`. Nothing was sent to a model. | no |
+| `2` | bad usage or input error | A mistyped option, an unreadable or invalid file, a refused pattern, a missing program or key, a batch file as the program of a `command` model (see [below](#being-the-caller-the-command-model)), an unusable `--out-dir`. Nothing was sent to a model. | no |
 | `3` | below threshold | A `--fail-under` threshold was missed, whether or not examples errored. | yes |
 | `130` | interrupted | Ctrl-C during `run`. Finished examples are in `results.jsonl`; `run --resume` continues. | no |
 
@@ -59,7 +59,7 @@ Real output of that command:
 ```json
 {
   "schema_version": 1,
-  "evalbench_version": "0.6.0",
+  "evalbench_version": "0.6.1",
   "model": "rule",
   "dataset": "examples/qa_sample.jsonl",
   "metrics": [
@@ -223,7 +223,8 @@ evalbench rescore reports/new/report.json --metrics contains --json
 ```
 
 The same shape as `run --json`, with `"command": "rescore"` and
-`rescored_from` set. No model is called.
+`rescored_from` set. No model is called. A refused `regex_match` pattern is exit
+code 2, as for `run`.
 
 ## `evalbench compare --json`
 
@@ -239,7 +240,7 @@ Real output:
   "schema_version": 1,
   "command": "compare",
   "old": {
-    "evalbench_version": "0.6.0",
+    "evalbench_version": "0.6.1",
     "model": "echo",
     "dataset": "examples/qa_sample.jsonl",
     "metrics": [
@@ -250,7 +251,7 @@ Real output:
     "errors": 0
   },
   "new": {
-    "evalbench_version": "0.6.0",
+    "evalbench_version": "0.6.1",
     "model": "rule",
     "dataset": "examples/qa_sample.jsonl",
     "metrics": [
@@ -583,16 +584,16 @@ The file is JSON:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `argv` | required | The program and its arguments, as a list. It is started directly, never through a shell, so nothing in a question is expanded, split or run. |
+| `argv` | required | The program and its arguments, as a list. It is started directly, never through a shell, so nothing in a question is expanded, split or run. On Windows a `.bat` or `.cmd` file always runs in `cmd.exe`, so it is refused (exit code 2) unless `input` is `"stdin"`. |
 | `input` | `"argument"` | `"argument"`: the question replaces `{input}` wherever it stands in the arguments after the program; at least one must contain it. `"stdin"`: the question is written to the program's standard input as UTF-8 and no argument may contain `{input}`. |
-| `timeout_seconds` | `60` | The program is stopped after this long, and the example is an error. |
+| `timeout_seconds` | `60` | The program and the processes it started are ended after this long, and the example is an error. Ctrl-C ends them too. |
 | `json_path` | none | Without it the answer is the whole standard output, stripped. With it the output must be JSON and the answer is the value at this dotted path (`answer`, `result.items.0.text`). A list of paths is tried in order and the first that exists is used. The value must be a string, a number, a boolean or a list of strings (joined with line breaks). |
 | `name` | the file name | The model is reported as `command:<name>`. |
 | `cwd` | the caller's | Folder to run the program in. A relative path is read from the folder of the configuration file. |
 | `env` | none | Extra environment variables, as an object of strings. Their values are never written to a report or an error. |
 | `ok_exit_codes` | `[0]` | Exit codes that count as success. |
 
-An unknown key, a missing program or a bad value stops `evalbench run` with
+An unknown key, a missing program, a refused batch file or a bad value stops `evalbench run` with
 exit code 2 before anything is started. During the run, a non-zero exit code
 (with the last 300 characters of the program's standard error), a timeout,
 output that is not UTF-8, output that is not JSON, and a `json_path` that is
