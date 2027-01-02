@@ -215,6 +215,10 @@ NORMALISATION_PAIRS: list[tuple[str, str, bool]] = [
     ("10\u2079", "10^9", True),  # a raised exponent; missed until 0.6.1
     ("m\u00b2", "m2", True),  # square metres, as they are often typed
     ("don\u2019t", "don't", True),
+    ("100\u00b0C", "100 \u00b0C", True),  # a degree sign at the number; missed until 0.6.2
+    ("x=5", "x = 5", True),  # an equals sign without spaces; missed until 0.6.2
+    ("$42$", "42", True),  # the dollar signs of a formula; missed until 0.6.2
+    ("50 percent", "50%", True),  # missed until 0.6.2
     # --- should not match ---------------------------------------------------
     ("Paris", "London", False),
     ("Tokyo", "Tokio", False),
@@ -247,7 +251,7 @@ NORMALISATION_PAIRS: list[tuple[str, str, bool]] = [
     ("x^2", "x2", False),
     ("3.14", "3 14", False),  # matched until 0.3.0
     (".5", "5", False),  # matched until 0.3.0
-    ("A is correct", "is correct", False),  # see KNOWN_DISAGREEMENTS
+    ("A is correct", "is correct", False),  # a label; matched until 0.6.2
     ("-$5", "$5", False),  # matched until 0.6.0
     ("A\nIt rained.", "It rained.", False),  # a label on its own line; matched until 0.6.0
     ("I'd", "I, D", False),  # a contraction is not two words; matched until 0.6.0
@@ -256,6 +260,12 @@ NORMALISATION_PAIRS: list[tuple[str, str, bool]] = [
     ("-\u20ac 500", "\u20ac 500", False),  # a space after it; matched until 0.6.1
     ("10\u00b2", "102", False),  # ten squared; matched until 0.6.1
     ("C++", "C", False),  # "+" is a symbol, not punctuation, and is kept
+    ("$5", "5", False),  # an amount is not a bare number
+    (">5", "5", False),  # nor is a limit
+    ("C#", "C", False),  # matched until 0.6.2
+    ("50", "50%", False),  # matched until 0.6.2
+    ("3-4", "3/4", False),  # a range and a fraction; matched until 0.6.2
+    ("x != 5", "x = 5", False),  # matched until 0.6.2
 ]
 
 # Pairs where the tool's answer differs from the human one, and why. These are
@@ -265,9 +275,6 @@ KNOWN_DISAGREEMENTS: dict[tuple[str, str], str] = {
         "punctuation becomes a space, so the abbreviation is three tokens and 'USA' is one"
     ),
     ("1 000", "1000"): "only the comma is known as a digit-group separator",
-    ("A is correct", "is correct"): (
-        "an 'A' at the start of an answer with a word after it is taken as an article"
-    ),
 }
 
 # The first measurement, on the 0.2.0 rules, also disagreed on these three.
@@ -290,4 +297,17 @@ FIXED_IN_0_6_1: list[tuple[str, str]] = [
     ("-US$5", "US$5"),
     ("-\u20ac 500", "\u20ac 500"),
     ("10\u00b2", "102"),
+]
+
+# Fixed in 0.6.2; all earlier rules got these wrong as well. The first was listed as a limit.
+FIXED_IN_0_6_2: list[tuple[str, str]] = [
+    ("A is correct", "is correct"),
+    ("100\u00b0C", "100 \u00b0C"),
+    ("x=5", "x = 5"),
+    ("$42$", "42"),
+    ("50 percent", "50%"),
+    ("C#", "C"),
+    ("50", "50%"),
+    ("3-4", "3/4"),
+    ("x != 5", "x = 5"),
 ]

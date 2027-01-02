@@ -165,6 +165,189 @@ def test_commas_that_do_not_group_digits_are_not_removed(prediction: str, refere
     assert exact_match(prediction, reference) == 0.0
 
 
+# --- the label "A", symbols next to a number and exponents, fixed in 0.6.2 ----
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        ("The answer is C and B.", "A and B"),
+        ("Options B or D", "A or D"),
+        ("B is larger than C.", "A is larger"),
+        ("B is correct", "A is correct"),
+        ("Statement B is false", "A is false"),
+        ("Team C beat B", "A beat B"),  # no label word, but C stands where A has to
+        ("C vs B", "A vs B"),
+    ],
+)
+def test_another_label_is_not_read_as_a(prediction: str, reference: str):
+    assert contains(prediction, reference) == 0.0
+    assert exact_match(prediction, reference) == 0.0
+    assert contains(reference, reference) == 1.0
+
+
+@pytest.mark.parametrize("label", ["A", "B", "a"])
+@pytest.mark.parametrize(
+    "text",
+    ["{} is correct", "{} and D", "{} or D", "Answer: {} because it rains", "{} isn't right",
+     "{}, because it rains", "**{}** wins", "<b>{}</b> wins"],
+)
+def test_a_label_is_found_whichever_letter_it_is(text: str, label: str):
+    assert contains(text.format(label), label) == 1.0
+    assert exact_match(text.format(label), text.format("").strip()) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        ("A cat", "cat"),
+        ("a cat", "A cat"),
+        ("A dog barks", "dog barks"),
+        ("A can of soup", "can of soup"),
+        ("a for loop", "for loop"),
+        ("A NOR gate", "NOR gate"),
+        ("A VS Code extension", "VS Code extension"),
+        ("A to-do list", "to-do list"),
+        ("a has-been", "has-been"),
+        ("The cat", "a cat"),
+    ],
+)
+def test_an_article_is_still_removed(prediction: str, reference: str):
+    assert exact_match(prediction, reference) == 1.0
+    assert contains(f"It was {prediction}", reference) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        ("100\u00b0C", "100 \u00b0C"),
+        ("100\u00b0 C", "100\u00b0C"),
+        ("-5\u00b0C", "-5 \u00b0C"),
+        ("20\u00b0-30\u00b0", "20 \u00b0 - 30 \u00b0"),
+        ("$42$", "42"),
+        ("$$42$$", "42"),
+        ("$-5$", "-5"),
+        ("$x^{2}$", "x\u00b2"),
+        ("<b>42</b>", "42"),
+        ("<strong>The Louvre</strong>", "Louvre"),
+        ("x=5", "x = 5"),
+        ("x>=5", "x\u22655"),
+        ("50%", "50 %"),
+        ("50 percent", "50%"),
+        ("50 per cent", "50%"),
+        ("50-60%", "50%-60%"),
+        ("50 to 60%", "50% to 60%"),
+        ("3/4", "3 / 4"),
+        ("3/4", "\u00be"),
+        ("c#", "C#"),
+        ("#1", "1"),
+        ("and/or", "and or"),
+        ("km/h", "km h"),
+        ("01/02/2027", "01-02-2027"),
+        ("2026/27", "2026-27"),
+    ],
+)
+def test_the_same_value_in_another_typing_matches(prediction: str, reference: str):
+    assert exact_match(prediction, reference) == 1.0
+    assert exact_match(reference, prediction) == 1.0
+    assert token_f1(prediction, reference) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        ("It boils at 100\u00b0C.", "100"),
+        ("It is -5\u00b0C.", "-5"),
+        ("The answer is $x = 42$.", "42"),
+        ("x=5", "5"),
+        ("x=-5", "-5"),
+        ("2+2=4", "4"),
+        ("P(A)=0.5", "0.5"),
+        ("|42|", "42"),
+        ("~42", "42"),
+        ("\u224842", "42"),
+        ("~$5", "$5"),
+        ("50%", "50"),
+        ("8/10", "8"),
+    ],
+)
+def test_a_number_next_to_a_symbol_is_found_but_not_equal(prediction: str, reference: str):
+    assert contains(prediction, reference) == 1.0
+    assert exact_match(prediction, reference) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("prediction", "reference"),
+    [
+        (">5", "5"),
+        ("<5", "5"),
+        ("<5", ">5"),
+        (">=5", "5"),
+        ("\u00b15", "5"),
+        ("5+", "5"),
+        ("$5", "5"),
+        ("5$", "5"),
+        ("$5", "5$"),
+        ("$5 and $10", "5"),
+        ("$5 or even 10$", "5"),
+        ("-5\u00b0C", "5"),
+        ("100\u00b0F", "100\u00b0C"),
+        ("C#", "C"),
+        ("C#", "C++"),
+        ("F#", "F"),
+        ("A+", "A"),
+        ("x != 5", "x = 5"),
+        ("50", "50%"),
+        ("He earned 50 euros", "50%"),
+        ("3 and 50%", "3%"),
+        ("3-4", "3/4"),
+        ("options 1, 2", "1/2"),
+        ("2+2=4", "2"),
+        ("yes|no", "yes"),
+        ("~~42~~", "42"),
+        ("x<b", "x"),
+    ],
+)
+def test_a_symbol_that_changes_the_meaning_is_kept(prediction: str, reference: str):
+    assert contains(prediction, reference) == 0.0
+    assert exact_match(prediction, reference) == 0.0
+    assert exact_match(reference, prediction) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("raised", "typed"),
+    [
+        ("[a+b]\u00b2", "[a+b]^2"),
+        ("{x}\u00b2", "{x}^2"),
+        ("|x|\u00b2", "|x|^2"),
+        ("*x*\u00b2", "x^2"),
+        ("_x_\u00b2", "x^2"),
+        ("**10**\u00b2", "10^2"),
+        ("x\u0304\u00b2", "x\u0304^2"),
+    ],
+)
+def test_an_exponent_behind_a_bracket_or_emphasis(raised: str, typed: str):
+    assert exact_match(raised, typed) == 1.0
+    assert exact_match(raised, typed.replace("^", "")) == 0.0
+    assert exact_match(raised, typed.replace("^", " ")) == 0.0
+
+
+def test_a_raised_mark_behind_an_emphasised_word_is_no_exponent():
+    assert contains("**Paris**\u00b2", "Paris") == 1.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["$" * 200_000, "$5 " * 70_000, "$a\\" * 60_000, "=" * 200_000, "|" * 200_000, "5%" * 100_000,
+     "5-" * 100_000, "5/" * 100_000, "<br" + " " * 200_000, "^{" + "2" * 200_000, "5" + " " * 200_000,
+     "5*" * 100_000, "a " + "*(" * 100_000, "A and " * 40_000],
+)
+def test_the_new_rules_stay_fast_on_long_output(text: str):
+    started = time.perf_counter()
+    normalize(text)
+    assert time.perf_counter() - started < 5.0
+
+
 # --- regular expressions ----------------------------------------------------
 
 

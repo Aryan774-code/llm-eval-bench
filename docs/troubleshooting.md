@@ -101,6 +101,13 @@ address of the server without that path, starting with `http://` or
 header than the one your SDK sends: current releases of the `anthropic` package
 send `Authorization: Bearer <key>`, older ones `x-api-key: <key>`.
 
+## Examples have the error `the input is too long for the command line of '...'`
+
+The system limits how long the arguments of a program can be, and the question is
+one of them. Set `"input": "stdin"` in the configuration if the program can read the
+question from standard input. `run --resume` refuses the results saved before that
+change, because they were made with another configuration.
+
 ## `error: ...: the program '...' was not found on PATH`
 
 The first item of `argv` in a `command:` configuration is not an installed
@@ -181,8 +188,9 @@ of those rows, and `-` for each score that is missing.
 The scoring rules changed in 0.2.0, in 0.3.0, (backticks only) in 0.4.0, in
 0.5.0 (articles next to Markdown emphasis or hyphens, and failed metrics), in
 0.6.0 (an "A" at the end of a line, contractions, a comma after a grouped number,
-negative amounts) and in 0.6.1 (negative amounts such as "-US$5" and "-€ 500",
-raised numbers such as "10²"); the [changelog](../CHANGELOG.md) lists how. `evalbench compare` prints a note when
+negative amounts), in 0.6.1 (negative amounts such as "-US$5" and "-€ 500",
+raised numbers such as "10²") and in 0.6.2 (the label "A", percent signs, and
+numbers next to "=", "~", "°" or the "$" of a formula); the [changelog](../CHANGELOG.md) lists how. `evalbench compare` prints a note when
 two reports come from different versions. Run `evalbench rescore` on the older
 report and compare the result.
 

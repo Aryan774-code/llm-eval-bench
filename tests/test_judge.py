@@ -651,6 +651,62 @@ def test_cli_budget_leaves_errors_and_a_resume_with_more_budget_fills_them_in(
     assert len(stub_cli_judge.requests) == 4
 
 
+def dry_run(arguments: list[str], capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    capsys.readouterr()
+    assert main([*arguments, "--judge-dry-run", "--json"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    return {key: printed[key] for key in ("examples", "cached", "calls")}
+
+
+def test_cli_dry_run_with_resume_counts_what_the_resumed_run_sends(
+    tmp_path: Path, stub_cli_judge: StubBackend, capsys: pytest.CaptureFixture[str]
+):
+    dataset = write_dataset(tmp_path, 4)
+    arguments = [
+        "run", "--dataset", str(dataset), "--model", "echo", "--no-progress",
+        "--metrics", "llm_judge", "--out-dir", str(tmp_path / "out"), "--concurrency", "1",
+        *judge_arguments(tmp_path),
+    ]
+    resume = [*arguments, "--resume"]
+    # Nothing is saved yet, so --resume changes nothing.
+    assert dry_run(resume, capsys) == {"examples": 4, "cached": 0, "calls": 4}
+    assert main([*arguments, "--judge-budget", "2"]) == 1
+    saved = (tmp_path / "out" / "results.jsonl").read_bytes()
+
+    assert dry_run(resume, capsys) == {"examples": 4, "cached": 2, "calls": 2}
+    # Without --resume the model is asked again, so its answers are unknown.
+    assert dry_run(arguments, capsys) == {"examples": 4, "cached": 0, "calls": 4}
+    assert (tmp_path / "out" / "results.jsonl").read_bytes() == saved
+    assert len(stub_cli_judge.requests) == 2
+
+    # The references of the dataset count, as in the run itself, not the saved ones.
+    lines = [json.loads(line) for line in dataset.read_text(encoding="utf-8").splitlines()]
+    lines[0]["expected"] = "another reference"
+    dataset.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    assert dry_run(resume, capsys) == {"examples": 4, "cached": 1, "calls": 3}
+    assert main(resume) == 0
+    assert "3 calls to send" in capsys.readouterr().err
+    assert len(stub_cli_judge.requests) == 5
+
+
+def test_cli_dry_run_with_resume_needs_no_key_and_refuses_other_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    out = tmp_path / "out"
+    arguments = [
+        "run", "--dataset", str(write_dataset(tmp_path, 3)), "--metrics", "llm_judge",
+        "--out-dir", str(out), "--resume", *judge_arguments(tmp_path),
+    ]
+    model = ["--model", "anthropic:claude-test"]
+    assert dry_run([*arguments, *model], capsys) == {"examples": 3, "cached": 0, "calls": 3}
+    assert not out.exists()
+
+    assert main(["run", "--dataset", arguments[2], "--model", "echo", "--out-dir", str(out)]) == 0
+    assert main([*arguments, *model, "--judge-dry-run"]) == 2
+    assert "cannot resume, it was written with model" in capsys.readouterr().err
+
+
 def test_cli_rescore_adds_the_judge_to_an_existing_report(
     tmp_path: Path, stub_cli_judge: StubBackend, capsys: pytest.CaptureFixture[str]
 ):
@@ -790,6 +846,19 @@ def test_weighted_kappa_by_hand():
     assert quadratic_weighted_kappa([(1, 5), (5, 1)]) == -1.0
     # Labels 1,5 and scores 1,1: observed 8, expected (0.5*16) = 8, so kappa 0.
     assert quadratic_weighted_kappa([(1, 1), (5, 1)]) == 0.0
+
+
+@pytest.mark.parametrize("line", [{}, {"id": None}])
+def test_a_calibration_item_without_an_id_gets_its_line_number(
+    tmp_path: Path, line: dict[str, None]
+):
+    path = tmp_path / "set.jsonl"
+    item = {"input": "q", "expected": "yes", "answer": "yes", "label": 5, **line}
+    last = {**item, "id": 0}
+    path.write_text(
+        "".join(json.dumps(record) + "\n" for record in (item, item, last)), encoding="utf-8"
+    )
+    assert [found.id for found in load_calibration(path)[1]] == ["1", "2", "0"]
 
 
 def test_cli_calibrate_reports_agreement(

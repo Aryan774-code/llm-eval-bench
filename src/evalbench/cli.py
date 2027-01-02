@@ -8,6 +8,7 @@ import os
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from evalbench import __version__
 from evalbench.bootstrap import DEFAULT_SEED
@@ -40,7 +41,14 @@ from evalbench.metrics import (
     resolve_metrics,
     set_regex_timeout,
 )
-from evalbench.models import BASE_URL_ENV_VAR, DEFAULT_MAX_TOKENS, ModelError, build_model
+from evalbench.models import (
+    BASE_URL_ENV_VAR,
+    DEFAULT_MAX_TOKENS,
+    AnthropicModel,
+    Model,
+    ModelError,
+    build_model,
+)
 from evalbench.partial import (
     RESULTS_FILE,
     PartialResultsError,
@@ -493,6 +501,50 @@ def _set_regex_timeout(seconds: float) -> bool:
     return True
 
 
+def _model_without_key(args: argparse.Namespace) -> Model:
+    """The model of ``run``, for its name and settings only: no key and no SDK is needed."""
+    kind, _, model_id = args.model.partition(":")
+    if kind == "anthropic":
+        return AnthropicModel(model_id or None, client=object())
+    return build_model(args.model)
+
+
+def _settings(args: argparse.Namespace, model: Model) -> dict[str, Any]:
+    """What a saved result must have been made with to be reused by ``--resume``."""
+    return run_settings(
+        model.name, args.system, args.max_tokens, getattr(model, "fingerprint", None)
+    )
+
+
+def _load_earlier(args: argparse.Namespace, model: Model) -> dict[str, ExampleResult]:
+    """The results in ``--out-dir`` of an earlier run with the same settings."""
+    return load_partial(args.out_dir / RESULTS_FILE, _settings(args, model))
+
+
+def _reusable(
+    examples: Sequence[Example], earlier: Mapping[str, ExampleResult]
+) -> dict[str, ExampleResult]:
+    """The results for examples that are still in the dataset, with the same input."""
+    inputs = {example.id: example.input for example in examples}
+    return {id_: result for id_, result in earlier.items() if inputs.get(id_) == result.input}
+
+
+def _plan(
+    judge: Judge, examples: Sequence[Example], completed: Mapping[str, ExampleResult]
+) -> JudgePlan:
+    """Count the judge requests of a run that reuses the outputs of ``completed``.
+
+    They are judged with the references of the dataset. The answers to the other
+    examples do not exist yet, so each of those counts as one request.
+    """
+    known = [
+        (example.input, completed[example.id].output, example.expected)
+        for example in examples
+        if example.id in completed
+    ]
+    return judge.plan(known, unknown=len(examples) - len(known))
+
+
 def _run(args: argparse.Namespace) -> int:
     if not _set_regex_timeout(args.regex_timeout):
         return EXIT_BAD_INPUT
@@ -514,17 +566,15 @@ def _run(args: argparse.Namespace) -> int:
         examples = load_jsonl(args.dataset, limit=args.limit)
         validate_examples(examples, list(metrics), args.dataset.name)
         if judge is not None and args.judge_dry_run:
-            # The answers do not exist yet, so every example counts as one request.
-            return _dry_run(judge.plan([], unknown=len(examples)), judge, "run", args.json)
+            earlier = _load_earlier(args, _model_without_key(args)) if args.resume else {}
+            plan = _plan(judge, examples, _reusable(examples, earlier))
+            return _dry_run(plan, judge, "run", args.json)
         # Before the model is built or called, so a bad path does not waste paid requests.
         check_output_dir(args.out_dir, (*REPORT_FILES, RESULTS_FILE))
         model = build_model(
             args.model, system=args.system, max_tokens=args.max_tokens, base_url=args.base_url
         )
-        settings = run_settings(
-            model.name, args.system, args.max_tokens, getattr(model, "fingerprint", None)
-        )
-        earlier = load_partial(results_path, settings) if args.resume else {}
+        earlier = _load_earlier(args, model) if args.resume else {}
     except FileNotFoundError:
         print(f"error: dataset not found: {args.dataset}", file=sys.stderr)
         return EXIT_BAD_INPUT
@@ -538,34 +588,25 @@ def _run(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_BAD_INPUT
 
-    # Only results for examples that are still in the dataset, unchanged, are reused.
-    inputs = {example.id: example.input for example in examples}
-    completed = {
-        id_: result for id_, result in earlier.items() if inputs.get(id_) == result.input
-    }
+    completed = _reusable(examples, earlier)
     # Saved results that this run does not look at (--limit, a shortened dataset)
     # stay in the file: they were paid for and a later --resume can use them. Only
     # the result of an example whose input changed is dropped; it is run again.
+    ids = {example.id for example in examples}
     kept = tuple(
-        result for id_, result in earlier.items() if id_ in completed or id_ not in inputs
+        result for id_, result in earlier.items() if id_ in completed or id_ not in ids
     )
     show_progress = sys.stderr.isatty() if args.progress is None else args.progress
     finished = len(completed)
     if judge is not None:
-        _announce(
-            judge.plan(
-                [(result.input, result.output, result.expected) for result in completed.values()],
-                unknown=len(examples) - len(completed),
-            ),
-            judge,
-        )
+        _announce(_plan(judge, examples, completed), judge)
     if args.resume and show_progress:
         print(
             f"resuming: {finished} of {len(examples)} examples already done", file=sys.stderr
         )
 
     try:
-        with PartialWriter(results_path, settings, kept) as writer:
+        with PartialWriter(results_path, _settings(args, model), kept) as writer:
 
             def on_complete(result: ExampleResult) -> None:
                 nonlocal finished

@@ -129,7 +129,7 @@ Shows what changed between two `report.json` files.
 - An example is improved if a score rose and none fell, regressed in the
   reverse case, and mixed if both happened.
 - When the reports were written by different versions, a note says so: scoring
-  rules changed in 0.2.0, 0.3.0, 0.4.0, 0.5.0, 0.6.0 and 0.6.1 (see the
+  rules changed in 0.2.0, 0.3.0, 0.4.0, 0.5.0, 0.6.0, 0.6.1 and 0.6.2 (see the
   [changelog](../CHANGELOG.md)).
   Run `rescore` on the older report first to score both the same way.
 - Reports written by 0.1.0 can be read.
@@ -294,6 +294,9 @@ time, and scores what it prints. The file is JSON:
   such as `hi & del x` as a command. So a batch file is refused when the question is
   an argument, also if it is found through `PATH`. Set `"input": "stdin"`, or start
   the `.exe` or `python -m` instead.
+- A question as an argument has to fit on the command line: about 32,000 characters
+  on Windows and 128,000 bytes on Linux. A longer one is an error of that example. Use
+  `"input": "stdin"` for long questions.
 - `--resume` checks that the configuration is the one the saved results were
   made with. `--system`, `--max-tokens` and `--base-url` are not passed on.
 
@@ -330,8 +333,10 @@ has an `error` and stays in the denominator of the mean.
   groups of exactly three digits count; "1,2" stays two numbers. A comma after
   the number is punctuation: "1,000, 2,000" equals "1000, 2000".
 - A fraction typed as one character equals the typed-out one: "½" and "1/2".
-- A raised number behind a letter, a digit or a closing bracket is an exponent and
-  equals the one typed with "^": "10²" equals "10^2" and "10⁻³" equals "10^-3".
+- A raised number behind a letter, a digit, a closing bracket or a "|" is an exponent and
+  equals the one typed with "^": "10²" equals "10^2", "10⁻³" equals "10^-3" and "[a+b]²"
+  equals "[a+b]^2". Emphasis around the letter or number makes no difference ("*x*²"), nor
+  do the braces of a formula ("x^{2}").
   "10²" does not equal "102", and "x²" does not equal "x2". Units of length and
   seconds are often typed without a sign, so "m²", "m^2" and "m2" are equal, and
   so are "m/s²" and "m/s2". A raised footnote mark is read as an exponent
@@ -340,6 +345,15 @@ has an `error` and stays in the denominator of the mean.
 - Punctuation is replaced by a space and whitespace is collapsed. The backtick
   counts as punctuation, so the Markdown in "run `make test`" does not stick to
   the words.
+- "=", "≈", a "~" in front of a number, a "|" at the edge of a word, the degree sign and
+  the percent sign are words of their own, with a space around them or without. So "x=5"
+  equals "x = 5", "100°C" equals "100 °C" and "100° C", and `contains` finds the number in
+  each of them. `exact_match` still tells "~5" and "5°" from "5".
+- "50 percent", "50 per cent" and "50 pct" equal "50%", and "50-60%" equals "50%-60%".
+- The dollar signs around a formula are markup: "$42$" equals "42" and "$x = 5$" equals
+  "x = 5". "$5", "5$" and "$5 and $10" are amounts. The HTML tags `<b>`, `<strong>`,
+  `<i>`, `<em>`, `<u>`, `<mark>` and `<code>` are read as emphasis if they are closed, and
+  `<br>` as a line break.
 - A contraction with 'd, 'll, 'm, 're, 've or n't stays one word, whichever
   apostrophe was typed. So `contains` does not find the answer "D" in "I'd pick B",
   nor the "I". The possessive 's is split off: "Paris's" contains "Paris".
@@ -349,7 +363,7 @@ has an `error` and stays in the denominator of the mean.
   does too. An article between the hyphens of a phrase is removed as well:
   "state-of-the-art" equals "state of the art".
 
-Four rules stop wrong answers from comparing equal:
+Six rules stop wrong answers from comparing equal:
 
 - The minus sign of a negative number is kept, so "-5" does not match "5". A
   hyphen, an en dash, an em dash and the Unicode minus sign all count, so "–5"
@@ -363,12 +377,25 @@ Four rules stop wrong answers from comparing equal:
   equal "3 14", it earns nothing against "3.15", and `contains` does not find
   "3" in it. ".5" is read as "0.5". A number with two points ("12.05.2024") is
   not a decimal number and is split.
+- A percent sign behind a number is kept: "50%" does not equal "50", and `contains` does
+  not find "50%" in "50 euros". It does find "50" in "50%". So is the slash of a fraction or
+  ratio, which is a word of its own: "3/4" equals "¾" and "3 / 4", but not "3-4". The slash
+  of a date ("01/02/2027") or a season ("2026/27") is punctuation, and so is the one in
+  "and/or" and "km/h".
+- Other symbols stay part of the word they touch, because they change its meaning. ">5",
+  "<5", "±5", "5+" and "$5" do not equal "5" and do not contain it. With a space, as in
+  "> 5", the number is a word of its own and `contains` finds it. "C#", "C++" and "C" are
+  three answers, and "x != 5" is not "x = 5". The "#" of "#1" is punctuation.
 - A letter that only looks like an article is kept. That covers an "a" at the
   end ("Vitamin A", "Plan A"), inside an abbreviation ("U.S.A." is not "U.S."),
   before a single letter ("A B" is not "B"), a capital "A" in the middle of a
   sentence ("Plan A is best"), a letter emphasised on its own ("**A** is
   correct"), and a capital "A" at the end of a line, as in "Answer: A" above an
-  explanation. "A is correct" on one line still loses its "A".
+  explanation. An "a" in either case is also a label in front of words that never follow
+  the article, such as "is", "has", "and", "or", "because" and "than": "A is correct", "A and
+  B". In front of any other word it is an article, so "A wins" equals "wins". If such a
+  reference names another letter, `contains` looks at the letter in front of a match: "A
+  beat B" is not found in "C beat B".
 - A reference that consists only of articles or punctuation, such as the
   operator "%", is compared with them kept. Otherwise nothing of it would be
   left and an empty output would match.
@@ -471,9 +498,10 @@ evalbench run --dataset qa.jsonl --model rule:rules.json --metrics exact_match,l
   retries included. When it is used up the remaining examples get an error.
   Run the command again with `--resume` and a new budget: the model is not
   called again, cached verdicts are free, and only the missing ones are asked
-  for. `--judge-dry-run` prints the count beforehand and needs no key; for
+  for. `--judge-dry-run` prints the count beforehand and needs no key. For
   `run` it counts one request per example, because the answers do not exist
-  yet, and for `rescore` and `calibrate` it leaves out what is cached.
+  yet. With `--resume` it leaves out the saved answers whose verdict is cached, and for
+  `rescore` and `calibrate` everything that is cached.
 - **In the reports** a "Judge" section says that the scores are not
   repeatable and gives the model, the versions, the requests sent, the cache
   hits and the judge's token usage, which is counted apart from the usage of
