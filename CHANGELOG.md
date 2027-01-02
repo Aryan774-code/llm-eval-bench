@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.2 - 2027-01-02
+
+### Scores change in this release
+
+To put an old report on the new rules, run `evalbench rescore`.
+
+- **"A" as an answer is a label in front of more words.** "The options are C and B"
+  contained "A and B", and "B is correct" contained "A is correct", because the "A" was
+  taken for an article. Both score 0 now. In the other direction, "A is correct" and
+  "Answer: A because ..." contain "A", as the same texts with "B" always did. "A cat" and "A
+  dog barks" still lose the article.
+- **A number next to a symbol is found.** "100°C", "x=5", "2+2=4", "~42", "|42|" and "$x = 42$"
+  did not contain the number. "$42$" and "<b>42</b>" equal "42" now, "100°C" equals
+  "100 °C", and "x=5" equals "x = 5". "$5", ">5", "<5", "±5" and "5+" still differ from "5".
+- **Symbols that change an answer are kept.** "50" equalled "50%", "3-4" equalled "3/4", "C#"
+  equalled "C" and "x != 5" equalled "x = 5"; all score 0 now. `contains` no longer finds
+  "50%" in "50 euros", but still finds "50" in "50%". In the other direction, "50 percent"
+  equals "50%". If your references leave out the percent sign and the answers have it,
+  `exact_match` drops: list both as references, or use `contains`. "24/7" and "9/11" no
+  longer equal "24-7" and "9-11".
+- **An exponent is also read behind "]", "}", "|" and emphasis.** "[a+b]²" equalled "[a+b]2"
+  and equals "[a+b]^2" now. So do "*x*²" and "x^2", and "x^{2}" and "x^2".
+
+### Changes you may notice
+
+- A question that is too long for the command line of a `command` model is an error that
+  says so and names `"input": "stdin"`. Before, it said `could not be started
+  (FileNotFoundError)` on Windows.
+- `evalbench run --resume --judge-dry-run` looks at the saved answers and leaves out
+  those whose verdict is cached. Before, it counted every example. Like the run itself, it
+  stops with exit code 2 if the saved results were made with other settings.
+- In a calibration set, `"id": null` means no id, as it does in a dataset. Before, such
+  an item was called "None".
+
 ## 0.6.1 - 2027-01-02
 
 ### Scores change in this release
